@@ -22,11 +22,10 @@ applied to a running game.
 > in local gameplay testing for the reported custom-aspect issues. Existing controls,
 > screenshots and presets remain applicable. See the [release notes](RELEASE.md#changes-in-v112).
 
-> [!WARNING]
-> **Remaining visual limitation:** camera-dependent shader/texture patterns can still
-> appear in some locations, including with reconstruction disabled. Their definitive
-> correction is not included in 1.1.4; include the ratio, applied render size and an
-> exported diagnostic when reporting them.
+> [!NOTE]
+> **1.1.4 rendering fix:** the camera-dependent floor-tile doubling in Fidel's house
+> was corrected and verified at 21:9 and 32:9. For a different visual issue, include the ratio,
+> applied render size and an exported diagnostic.
 
 ## Contents
 
@@ -628,7 +627,7 @@ CPU or driver fault from a low aggregate usage reading alone.
 | Wrong or empty game information | Select the extracted game directory itself and wait for validation. |
 | A rendering preset is refused | Return to previous working preset; see the [experimental preset limits](IN_GAME_MENU_GUIDE.md#the-presets). Export diagnostics after the refusal. |
 | Pixelation, a bottom-edge line or a black scene | Note the active provider, preset and applied input size. Compare the same route with reconstruction disabled, then export diagnostics. Do not assume FXAA fixes a reconstruction failure. |
-| Camera-dependent patterns remain at a custom aspect ratio | Known residual rendering issue in 1.1.4. Compare the same scene with reconstruction off, note the ratio and applied render size, then export diagnostics; switching off reconstruction may not remove it. |
+| An unexpected pattern follows the camera | Record the location, ratio, applied render size and active provider; compare the same view with reconstruction off and export diagnostics. |
 | Fidel stops following another leader | Restore Fidel as leader. Location-dependent follower failures remain a known issue in 1.1.4. |
 | HUD preset has no effect | Refresh the library, check game/ratio compatibility and the apply status, then test a mapped group. Subtitle adjustment remains incomplete. |
 | Title-screen globe remains 16:9 | This scene still has a separate aspect-ratio limitation; do not stretch the complete UI/video presentation to compensate. |

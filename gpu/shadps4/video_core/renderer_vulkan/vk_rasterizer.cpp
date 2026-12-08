@@ -42,6 +42,12 @@
 
 namespace Vulkan {
 
+// The projected scene overlay reuses native GUI vertex programs. Its vertices
+// already match the scene camera, so fitting them again as HUD misaligns the overlay.
+static bool UsesHudProjection(const GraphicsPipeline* pipeline, u32 scene_size) {
+    return !scene_size || pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash != 0x9c62b002ull;
+}
+
 static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
     // TODO(roamic): Add support for multiple viewports and geometry shaders when ViewportIndex
     // is encountered and implemented in the recompiler.
@@ -1252,7 +1258,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     const bool full_black_mask=FullScreenBlackMask(pipeline,is_indexed,index_offset);
     if(Ps4RtHud::VertexProgram(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash)) {
         push_data.motion_param=Ps4RtUltrawide::HudProjectionParam(target_scale[0],target_scale[1],
-            target_offset[0],target_offset[1],Ps4RtHud::Active()&&!Regs().IsClipDisabled()&&!full_black_mask);
+            target_offset[0],target_offset[1],Ps4RtHud::Active() && !Regs().IsClipDisabled() &&
+            !full_black_mask && UsesHudProjection(pipeline, push_data.scene_size));
     }
     pipeline->BindResources(set_writes, push_data);
     // ps4rt: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
@@ -1401,7 +1408,8 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     push_data.yoffset = push_data.yoffset * target_scale[1] + target_offset[1];
     if(Ps4RtHud::VertexProgram(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash)) {
         push_data.motion_param=Ps4RtUltrawide::HudProjectionParam(target_scale[0],target_scale[1],
-            target_offset[0],target_offset[1],Ps4RtHud::Active()&&!Regs().IsClipDisabled());
+            target_offset[0],target_offset[1],Ps4RtHud::Active() && !Regs().IsClipDisabled() &&
+            UsesHudProjection(pipeline, push_data.scene_size));
     }
     pipeline->BindResources(set_writes, push_data);
     draw_jitter = {};

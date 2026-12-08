@@ -36,11 +36,11 @@ but marked as untested; unrelated titles and PS3 editions are rejected.
 - [Complete Windows changelog](CHANGELOG.md): current changes, earlier development stages and known limits.
 - [1.1.4 gameplay verification](docs/RELEASE.md#in-game-verification-for-the-corrective-changes): leader changes, Fidel follow, transitions, battles and audio recovery.
 
-> [!WARNING]
-> **1.1.4 known visual issue:** residual camera-dependent shader/texture patterns remain
-> visible in some locations at custom aspect ratios, including with reconstruction off.
-> The full-window blackout masks the native 16:9 fallback on tested 21:9 and 32:9
-> transitions. It does not change the underlying projection or fix residual artifacts.
+> [!NOTE]
+> **1.1.4 rendering fix:** corrected the camera-dependent floor-tile doubling seen at
+> non-16:9 ratios in Fidel's house, verified in-game at 21:9 and 32:9. This does not
+> resolve unrelated pixelation or reconstruction issues. The full-window blackout separately
+> masks the native 16:9 fallback on tested 21:9 and 32:9 transitions.
 > See [1.1.4 validation and limits](docs/RELEASE.md#validation-status).
 
 ## Reporting an issue

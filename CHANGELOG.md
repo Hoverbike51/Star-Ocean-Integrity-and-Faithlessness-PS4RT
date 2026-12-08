@@ -20,8 +20,10 @@ the original game's complete source code.
   Fidel follows other leaders in the tested late-game, full-party save.
 - Allow live resolution and 3D aspect changes on the verified executable profile in
   Windowed + All, limited to modes available on the selected monitor. Preserve HUD
-  proportions and reset temporal history when geometry changes. This does not resolve
-  the remaining camera-dependent artifacts.
+  proportions and reset temporal history when geometry changes.
+- Fix camera-dependent floor-tile doubling at non-16:9 ratios by keeping the affected
+  world pass out of HUD scaling. Verified in Fidel's house with FSR 4 v7 Native at
+  21:9 on the QA build and at 32:9 on the repository build; custom HUD scaling remains active.
 - Mask the temporary 16:9 fallback during supported widescreen map links and
   in-game save loads, then reveal the new scene at the selected aspect ratio.
 - Extend verified black loading masks to the entire render target, without changing
@@ -35,8 +37,8 @@ the original game's complete source code.
   Logs and diagnostics. Local endurance and export passed; multi-hour OBS
   streaming and an independent overhead comparison are not yet verified.
 - Validate OS-enabled AVX state at startup. This does not certify AVX1 gameplay compatibility.
-- Add regression checks for requested ultrawide render sizes at 3440 x 1440;
-  the reported visual artifact remains open.
+- Add regression checks for requested ultrawide render sizes at 3440 x 1440.
+  The separate ultrawide pixelation report remains open.
 
 - Apply the shared Essentiel layout to launcher/game closing, forced-stop prompts,
   busy notices, cache confirmation, upscaler warnings, HUD-folder errors and game
@@ -69,7 +71,8 @@ the original game's complete source code.
 > [!NOTE]
 > Runtime changes are bounded safeguards, pending gameplay validation. They do not
 > certify savepoint/Private Action compatibility, every Fidel follower case or hardware
-> recovery after hibernation. Residual rendering artifacts remain open.
+> recovery after hibernation. The targeted floor correction does not cover every
+> rendering artifact or reconstruction provider.
 > Standard scheduling, thread priorities and the Crowbar protocol are unchanged;
 > the Issue #11 compatibility launch only changes host thread placement.
 

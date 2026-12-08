@@ -20,11 +20,10 @@ differ from the currently applied render state.
 > in local gameplay testing for the reported custom-aspect issues. Existing controls,
 > screenshots and presets remain applicable. See the [release notes](RELEASE.md#changes-in-v112).
 
-> [!WARNING]
-> **Remaining visual limitation:** camera-dependent shader/texture patterns can still
-> appear in some locations, including with reconstruction disabled. Their definitive
-> correction is not included in 1.1.4; include the ratio, applied render size and an
-> exported diagnostic when reporting them.
+> [!NOTE]
+> **1.1.4 rendering fix:** the camera-dependent floor-tile doubling in Fidel's house
+> was corrected and verified at 21:9 and 32:9. For a different visual issue, include the ratio,
+> applied render size and an exported diagnostic.
 
 ## Contents
 
@@ -518,5 +517,4 @@ changing counters cannot make the panel jump horizontally.
 > [!IMPORTANT]
 > These are diagnostic readings, not a confirmed explanation of every slowdown.
 > CPU-only interface tests do not measure Vulkan submission, GPU rendering, font-texture
-> uploads or the game's actual frame cost. Residual rendering artifacts remain a separate
-> known issue in 1.1.4, including when reconstruction is disabled.
+> uploads or the game's actual frame cost. Rendering fixes require separate in-game checks.

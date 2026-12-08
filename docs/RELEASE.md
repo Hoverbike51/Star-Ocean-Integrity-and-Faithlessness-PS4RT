@@ -14,6 +14,9 @@ the original game's complete source code has not been reconstructed.
 - In Windowed + All, change output resolution and 3D aspect from the Cockpit on the
   verified game profile. Only resolutions supported by the selected monitor are
   offered. Close the Cockpit to allow the game camera to apply its new projection.
+- Fix camera-dependent floor-tile doubling outside 16:9 without changing custom HUD
+  scaling. Verified in Fidel's house with FSR 4 v7 Native: 21:9 (2560 x 1080) on
+  the QA build and 32:9 (3200 x 900) on the runtime rebuilt from this branch.
 - Return eligible alternate leaders to Fidel at the verified Private Action entry,
   before native party preparation. Locally tested with Miki; this is not a universal
   validation of all Private Actions.
@@ -45,7 +48,8 @@ the original game's complete source code has not been reconstructed.
 > [!IMPORTANT]
 > The tests cover the routes and scenes listed here. Savepoint interactions, other
 > Private Actions, location-specific follower failures and hardware sleep recovery
-> are not certified fixed. Residual camera-dependent rendering artifacts remain open.
+> are not certified fixed. This rendering fix does not cover unrelated pixelation,
+> bottom-edge artifacts or every reconstruction provider.
 > The standard launch and Crowbar protocol are unchanged.
 
 ### In-game verification for the corrective changes
@@ -62,7 +66,7 @@ and enabled. Record the game ID/version, selected leader and location for any fa
 | Enter/leave a Private Action as Anne and another eligible leader; rejoin the party | Normal scripted departure/rejoining, movement and collisions. Return to Fidel for a failing sequence and retain diagnostics. |
 | Pause/resume with Crowbar; return from a 30-second interruption and then a real sleep/wake cycle | Audio resumes without repeating old queued sound; movement, clock and controller input resume normally. Record any lost device or persistent crackle. |
 | Switch x1/x2 speed and return to x1; test stereo and the usual audio output | Fast-forward remains silent and ordinary audio resumes. The runtime summary reports interruption resets and reset failures. |
-| Revisit a graphical failure in 16:9 and the affected ratio, with reconstruction off then the usual provider | Capture any persistent artifact with fresh diagnostics. No graphics fix is claimed by this corrective change. |
+| Revisit a graphical failure in 16:9 and the affected ratio, with reconstruction off then the usual provider | Capture any persistent artifact with fresh diagnostics. The targeted floor pattern should not double or follow the camera. |
 
 ## Changes in v1.1.3
 
@@ -219,9 +223,8 @@ authors, licenses and notices. Preserve corresponding-source obligations when re
 
 ## Known limitations
 
-- Residual camera-dependent shader/texture patterns remain visible in some locations
-  at custom aspect ratios. They can persist with reconstruction off; a definitive fix
-  is not included in 1.1.4.
+- The 1.1.4 floor-projection fix targets the verified tile doubling. Separate
+  ultrawide pixelation and bottom-edge reports are not resolved by this change.
 
 - FSR 4 v07 can lose smoothing and display a bottom-edge line outdoors or after a zone
   transition. No validated fix is included. Disabling reconstruction avoids the reported
@@ -245,7 +248,8 @@ play without crashing. All 18 loader regression tests and the two targeted troph
 checks passed before that gameplay validation.
 
 The source version is now **1.1.4**. Previous local gameplay testing accepted the
-full-output black fade in 1.1.2; residual shader/texture artifacts remain open.
+full-output black fade in 1.1.2. The targeted floor-projection fix was verified in
+21:9 gameplay on the QA build and in 32:9 on the rebuilt 1.1.4 runtime.
 The 1.1.4 launcher dialogs and retained Technical layout have separate native UI checks. Isolated compilation and regression checks do not
 replace the installed test build or generate a player ZIP. Build and validate the final player package
 before publishing it; broader hardware and rendering issues remain separate.

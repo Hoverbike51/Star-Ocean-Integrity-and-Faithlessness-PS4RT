@@ -83,7 +83,7 @@ percentile, excluding screenshot encoding and initial font setup.
 
 The native overlay integration was also checked with the renderer's compile options
 using syntax-only compilation. This UI validation does not build a complete player
-package or replace an installed gameplay test. Residual rendering artifacts remain open.
+package or replace an installed gameplay test. See the [rendering verification](RELEASE.md#in-game-verification-for-the-corrective-changes) for the separate floor-projection fix.
 
 ## Runtime corrective checks — 1.1.4
 

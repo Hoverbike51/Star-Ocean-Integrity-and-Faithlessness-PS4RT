@@ -48,8 +48,8 @@ Manual update checks show a cancelable activity bar; canceling also suppresses l
 results. The stable color-coded Technical overlay is retained. UI additions cover
 all 12 launcher languages; startup system errors use the Windows language.
 The 1.1.2 rendering improvements remain: custom-aspect scene/UI composition and full-window black
-fades. Residual camera-dependent shader/texture patterns remain visible in some
-locations, including with reconstruction disabled; a definitive fix is not included.
+fades. Version 1.1.4 also fixes camera-dependent floor-tile doubling outside 16:9,
+verified at 21:9 and 32:9 in Fidel's house without changing custom HUD scaling.
 
 Known issue: FSR 4 v07 may show an outdoor/zone-transition bottom-edge line and reduced
 smoothing. No correction is included in this source update. Reconstruction off avoids
