@@ -38,8 +38,8 @@ public:
     vk::ImageView ObjectMotionView() const noexcept;
     vk::Image ObjectMotionImage(u32 width, u32 height) const noexcept;
 
-    void SetJitter(std::array<float, 2> value) noexcept {
-        previous_jitter = jitter;
+    void SetJitter(std::array<float, 2> value, bool reset_history=false) noexcept {
+        previous_jitter = reset_history ? value : jitter;
         jitter = value;
     }
 
@@ -58,6 +58,7 @@ public:
     [[nodiscard]] bool HasFrameCamera() const { return frame_has_camera; }
     // Measured from this frame's geometry, independent of temporal history.
     [[nodiscard]] float FrameAspect() const { return frame_has_camera ? frame_aspect : 0.f; }
+    [[nodiscard]] float PresentationAspect() const { return spatial_projection.Aspect(FrameAspect()); }
     /// The render size in the scene constants (the game's viewport; its targets may be
     /// allocated larger, e.g. 1916x1080 for a 1916x1078 scene), or zero before the first camera.
     [[nodiscard]] std::array<u32, 2> RenderSize() const noexcept {
@@ -120,6 +121,7 @@ private:
     SceneCameraHistory<Camera, VideoCore::ImageId> pass_camera;
     bool frame_has_camera = false;
     float frame_aspect = 0;
+    SpatialProjectionEvidence spatial_projection;
     std::array<float, 3> pending_depth_transform{};
     std::array<float, 2> jitter{}, previous_jitter{};
     std::array<u32, 2> render_size{};

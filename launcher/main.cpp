@@ -29,6 +29,8 @@
 #include "updater.h"
 #include "amd_fsr_paths.h"
 #include "shortcuts.h"
+#include "stream_diagnostics.h"
+#include <psapi.h>
 #include "pkg/progress.h"
 #include "../gpu/shim/ps4rt_upscaler_support.h"
 #include "../gpu/shim/ps4rt_fsr3_policy.h"
@@ -62,6 +64,22 @@ using namespace Gdiplus;
 namespace fs = std::filesystem;
 
 namespace {
+
+static void WatchStreamSession(So5Stream::Journal& journal,HANDLE process){
+    do {
+        FILETIME created{},exited{},system{},user{};
+        PROCESS_MEMORY_COUNTERS memory{};memory.cb=sizeof(memory);
+        long long cpu_ms=-1,rss_kib=-1;
+        if(GetProcessTimes(process,&created,&exited,&system,&user)){
+            const auto ticks=[](FILETIME t){return (static_cast<ULONGLONG>(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+            cpu_ms=static_cast<long long>((ticks(system)+ticks(user))/10000);
+        }
+        if(K32GetProcessMemoryInfo(process,&memory,sizeof(memory)))
+            rss_kib=static_cast<long long>(memory.WorkingSetSize/1024);
+        journal.Record("sample",{cpu_ms,rss_kib});
+    } while(WaitForSingleObject(process,30000)==WAIT_TIMEOUT);
+}
+
 constexpr UINT WM_LOG_UPDATED = WM_APP + 1;
 constexpr UINT WM_AUTOPLAY = WM_APP + 2;
 constexpr UINT WM_GAME_STARTED = WM_APP + 3;
@@ -96,14 +114,14 @@ enum Hit {
     HitOverlayGpuModel, HitOverlayCpuModel, HitOverlayCpuThread,
     HitOverlayScale, HitOverlayCorner, HitOverlayOpacity, HitOverlayLayout,
     HitOpenCache, HitClearCache, HitOpenRoot, HitRefresh,
-    HitExportLogs, HitClearLogs, HitPerformanceTools, HitPerformanceCapture, HitOpenPerformanceCaptures,
+    HitExportLogs, HitClearLogs, HitPerformanceTools, HitPerformanceCapture, HitOpenPerformanceCaptures, HitStreamCapture,
     HitLogOlder, HitLogNewer, HitLogPageOlder, HitLogPageNewer,
     HitModalPrimary, HitModalSecondary, HitModalTertiary, HitModalBackdrop
 };
 
 enum class ModalAction { None, ClearCache, CloseIdle, CloseGame, ForceCloseGame, ConfirmExtraction, CancelExtraction,
-                         UpdateOffer, UpdateLink, UpdateProgress, ForceFsr3, UpdateResult };
-enum class ModalStyle { Plain, Update, UpdateSuccess, Pkg };
+                         UpdateOffer, UpdateLink, UpdateProgress, ForceFsr3, UpdateResult, UpdateCheck };
+enum class ModalStyle { Essential, Update, UpdateSuccess, Pkg };
 
 struct UpdateEvent {
     enum Kind { Checked, Prepared, Installer } kind = Checked;
@@ -120,6 +138,7 @@ struct CheatInspection {
 struct AppState {
     HWND window{};
     bool quick_launch = false;
+    bool performance_compatibility = false;
     HWND minimize_button{}, close_button{}, tooltip{};
     DWORD game_pid = 0;
     bool game_running = false;
@@ -183,7 +202,7 @@ struct AppState {
     std::wstring modal_tertiary;
     ModalAction modal_action = ModalAction::None;
     bool modal_visible = false;
-    ModalStyle modal_style = ModalStyle::Plain;
+    ModalStyle modal_style = ModalStyle::Essential;
     fs::path modal_backup;
     RECT modal_bounds{};
     RECT modal_progress_bounds{};
@@ -224,6 +243,8 @@ struct AppState {
     bool update_on_start = true;
     bool performance_tools = false;
     bool performance_capture = false;
+    bool stream_capture = false;
+    std::vector<fs::path> finished_stream_sessions;
     LogConsole log_console;
     bool performance_overlay = false;
     bool overlay_fps = true;
@@ -273,6 +294,7 @@ struct AppState {
     std::atomic<So5Update::Phase> update_phase{So5Update::Phase::Download};
     std::atomic<std::uint64_t> update_done{0}, update_total{0};
     bool update_running = false, update_interactive = false, update_transfer = false, close_after_update = false;
+    bool update_check_dismissed = false;
     std::optional<fs::path> update_cleanup;
 };
 
@@ -504,7 +526,7 @@ void flush_log_stream() {
 void show_modal(const std::wstring& title, const std::wstring& body,
                 const std::wstring& primary, const std::wstring& secondary = {},
                 ModalAction action = ModalAction::None, const std::wstring& tertiary = {},
-                ModalStyle style = ModalStyle::Plain) {
+                ModalStyle style = ModalStyle::Essential) {
     {
         std::lock_guard guard(app.mutex);
         app.modal_style = style;
@@ -524,6 +546,11 @@ void show_modal(const std::wstring& title, const std::wstring& body,
 }
 
 constexpr const wchar_t* update_dialog_title() { return L"SO5 PS4RT-WIN Updates"; }
+int modal_keyboard_action(bool enter) {
+    // Preserve the existing conservative default for generic confirmations.
+    return enter && app.modal_style != ModalStyle::Essential ? HitModalPrimary :
+           app.modal_secondary.empty() ? HitModalPrimary : HitModalSecondary;
+}
 void show_update_modal(const std::wstring& body, const std::wstring& primary,
                        const std::wstring& secondary = {}, ModalAction action = ModalAction::None,
                        const std::wstring& tertiary = {}) {
@@ -781,6 +808,7 @@ void save_settings() {
     write_bool(L"UpdateOnStart", app.update_on_start);
     write_bool(L"PerformanceTools", app.performance_tools);
     write_bool(L"PerformanceCapture", app.performance_capture);
+    write_bool(L"StreamCapture", app.stream_capture);
     write_bool(L"PerformanceOverlay", app.performance_overlay);
     write_bool(L"OverlayFps", app.overlay_fps);
     write_bool(L"OverlayFrameTime", app.overlay_frametime);
@@ -850,6 +878,7 @@ void load_settings() {
     app.update_on_start = ini_bool(L"UpdateOnStart", true);
     app.performance_tools=ini_bool(L"PerformanceTools",false);
     app.performance_capture = app.performance_tools && ini_bool(L"PerformanceCapture", false);
+    app.stream_capture = ini_bool(L"StreamCapture", false);
     app.performance_overlay = ini_bool(L"PerformanceOverlay", false);
     app.overlay_fps = ini_bool(L"OverlayFps", true);
     app.overlay_frametime = ini_bool(L"OverlayFrameTime", true);
@@ -1675,12 +1704,14 @@ void run_game(bool prepare_only) {
     const int gpu_index = app.gpu_index;
     const auto* adapter=selected_adapter();
     const std::wstring fsr3_force=fsr3_forced() && adapter?std::wstring(adapter->device_key.begin(),adapter->device_key.end()):L"";
-    const bool performance_capture = app.performance_tools && app.performance_capture;
+    const bool stream_capture=app.stream_capture && !prepare_only;
+    const bool performance_capture = !stream_capture && app.performance_tools && app.performance_capture;
     const bool automatic_save_backups = app.automatic_save_backups;
     const bool cheats_enabled=app.cheats_enabled,fast_forward=app.fast_forward,fast_forward_pad=app.fast_forward_pad;
     const auto display_device=std::wstring(app.target_display.info.szDevice);
     const auto aspect=std::to_wstring(app.output_aspect);
-    std::thread([prepare_only, game, fsr, resolution, save_root, language, ui_language, keyboard_profile, keyboard_buttons, keyboard_axes, controller_profile, keyboard_only, title_id, root, gpu_index, fsr3_force, performance_capture, automatic_save_backups,display_device,aspect,cheats_enabled,fast_forward,fast_forward_pad] {
+    const bool performance_compatibility = app.performance_compatibility;
+    std::thread([prepare_only, game, fsr, resolution, save_root, language, ui_language, keyboard_profile, keyboard_buttons, keyboard_axes, controller_profile, keyboard_only, title_id, root, gpu_index, fsr3_force, performance_capture, automatic_save_backups,display_device,aspect,cheats_enabled,fast_forward,fast_forward_pad,performance_compatibility,stream_capture] {
         DWORD code = 1;
         const fs::path output = root / "out" / "CUSA03219";
         try {
@@ -1758,6 +1789,8 @@ void run_game(bool prepare_only) {
         set_env(L"SO5_FAST_FORWARD_PAD",fast_forward_pad?L"1":L"0");
         set_env(L"PS4RT_BUILD_VERSION", kVersion);
         set_env(L"PS4RT_PERF_CAPTURE_DIR", performance_capture ? capture_directory.wstring() : L"");
+        set_env(L"SO5_STREAM_DIAGNOSTICS",stream_capture?L"1":L"0");
+        set_env(L"SO5_THREAD_AFFINITY",performance_compatibility ? L"windows" : L"standard");
         set_env(L"PS4RT_CONFIG", (output / "ps4rt.ini").wstring());
         set_env(L"PS4RT_LANGUAGE", std::to_wstring(language));
         set_env(L"SO5_UI_LANGUAGE",ui_language);
@@ -1805,15 +1838,34 @@ void run_game(bool prepare_only) {
             std::lock_guard guard(app.mutex);
             app.job = job;
         }
+        std::unique_ptr<So5Stream::Journal> stream;
+        std::thread stream_watch;
+        if(stream_capture) {
+            try {
+                stream=std::make_unique<So5Stream::Journal>(root/L"out"/L"stream-diagnostics");
+                if(stream->Ready())stream_watch=std::thread(WatchStreamSession,std::ref(*stream),process.hProcess);
+                else append_log(L"Stream diagnostics unavailable: cannot open local journal.");
+            } catch(const std::exception&) {
+                append_log(L"Stream diagnostics could not start; game continues.");
+            }
+        }
         PostMessageW(app.window, WM_GAME_STARTED, process.dwProcessId, 0);
         char buffer[4096]; DWORD got{};
         while (ReadFile(read_pipe, buffer, sizeof(buffer), &got, nullptr) && got) {
+            if(stream)stream->Feed(std::string_view(buffer,got));
             append_log_stream(from_utf8(buffer, static_cast<int>(got)));
             notify_log_updated();
         }
         flush_log_stream();
         WaitForSingleObject(process.hProcess, INFINITE);
         code = 0; GetExitCodeProcess(process.hProcess, &code);
+        if(stream_watch.joinable())stream_watch.join();
+        if(stream)stream->Record("exit",{code});
+        if(stream && stream->Ready()) {
+            std::lock_guard guard(app.mutex);
+            if(app.finished_stream_sessions.size()>=8)app.finished_stream_sessions.erase(app.finished_stream_sessions.begin());
+            app.finished_stream_sessions.push_back(stream->Directory());
+        }
         CloseHandle(read_pipe); CloseHandle(process.hThread); CloseHandle(process.hProcess);
         {
             std::lock_guard guard(app.mutex);
@@ -2021,14 +2073,18 @@ void draw_selector(Graphics& g, REAL width, REAL height) {
     const REAL panel_height = 74 + row_height * visible;
     const REAL x = width - panel_width - 42;
     const REAL y = std::max<REAL>(kHeaderHeight+6, (height - panel_height) / 2);
-    SolidBrush panel(Color(250, 5, 22, 36));
+    SolidBrush border(Color(150, 64, 169, 198)), panel(Color(255, 5, 22, 36));
+    rounded(g, RectF(x - 1.5f, y - 1.5f, panel_width + 3, panel_height + 3), 20, border);
     rounded(g, RectF(x, y, panel_width, panel_height), 18, panel);
-    text(g, loc(L"CHOISIR UNE OPTION",L"CHOOSE AN OPTION"), x + 22, y + 12, panel_width - 170, 42, 13,
+    const bool scrolling = visible < int(app.popup_values.size());
+    text(g, loc(L"CHOISIR UNE OPTION",L"CHOOSE AN OPTION"), x + 22, y + 12, panel_width - (scrolling ? 220 : 90), 42, 13,
          Color(255, 82, 207, 244), FontStyleBold);
+    button(g,1999,L"×",x+panel_width-52,y+15,34,34);
     SolidBrush divider(Color(65, 82, 207, 244));
-    if(visible<int(app.popup_values.size())) {
-        button(g,1997,L"▲",x+panel_width-120,y+15,42,34,false,app.popup_scroll>0);
-        button(g,1998,L"▼",x+panel_width-68,y+15,42,34,false,app.popup_scroll+visible<int(app.popup_values.size()));
+    g.FillRectangle(&divider, RectF(x + 22, y + 58, panel_width - 44, 1));
+    if(scrolling) {
+        button(g,1997,L"▲",x+panel_width-164,y+15,42,34,false,app.popup_scroll>0);
+        button(g,1998,L"▼",x+panel_width-112,y+15,42,34,false,app.popup_scroll+visible<int(app.popup_values.size()));
     }
     for (int row = 0; row < visible; ++row) {
         const size_t i=app.popup_scroll+row;
@@ -2047,93 +2103,7 @@ void draw_selector(Graphics& g, REAL width, REAL height) {
 #include "cockpit_dialog.inc"
 
 void draw_modal(Graphics& g, REAL width, REAL height) {
-    if (app.modal_visible && app.modal_style != ModalStyle::Plain) {
-        draw_operation_modal(g, width, height);
-        return;
-    }
-    if (!app.modal_visible) return;
-    hit(HitModalBackdrop, 0, 0, width, height);
-    SolidBrush veil(Color(205, 0, 5, 12));
-    g.FillRectangle(&veil, 0.0f, 0.0f, width, height);
-    const bool extracting = app.extraction_active && app.modal_action == ModalAction::CancelExtraction;
-    const bool updating = app.modal_action == ModalAction::UpdateProgress;
-    const REAL panel_width = std::min<REAL>(760, width - 100);
-    auto* body_font = cached_font(app.modal_body,15,FontStyleRegular);
-    RectF measured;
-    g.MeasureString(app.modal_body.c_str(), -1, body_font, RectF(0, 0, panel_width - 60, 2000), &measured);
-    const REAL body_height = std::clamp<REAL>(measured.Height + 14, 92, std::max<REAL>(92, height - 288));
-    const REAL panel_height = extracting || updating ? 370.0f : body_height + 208;
-    const REAL x = (width - panel_width) / 2, y = (height - panel_height) / 2;
-    SolidBrush glow(Color(95, 82, 207, 244));
-    rounded(g, RectF(x - 2, y - 2, panel_width + 4, panel_height + 4), 20, glow);
-    SolidBrush panel(Color(255, 5, 22, 36));
-    rounded(g, RectF(x, y, panel_width, panel_height), 18, panel);
-    SolidBrush accent(Color(255, 82, 207, 244));
-    g.FillEllipse(&accent, RectF(x + 28, y + 29, 46, 46));
-    text(g, L"i", x + 28, y + 29, 46, 46, 24, Color(255, 2, 21, 31), FontStyleBold, StringAlignmentCenter);
-    text(g, app.modal_title, x + 94, y + 25, panel_width - 125, 56, 22, Color(255, 244, 249, 252), FontStyleBold);
-    paragraph(g, app.modal_body, x + 30, y + 102, panel_width - 60, extracting || updating ? 112.0f : body_height, 15, Color(255, 184, 207, 219));
-    SolidBrush divider(Color(70, 82, 207, 244));
-    if (updating) {
-        const auto phase = app.update_phase.load();
-        const wchar_t* label = phase == So5Update::Phase::Download ? loc(L"Téléchargement…",L"Downloading…") :
-            phase == So5Update::Phase::Verify ? loc(L"Vérification du paquet…",L"Verifying package…") :
-            phase == So5Update::Phase::Extract ? loc(L"Extraction…",L"Extracting…") :
-            phase == So5Update::Phase::Install ? loc(L"Préparation de l’installation…",L"Preparing installation…") :
-                                               loc(L"Vérification de l’application…",L"Checking application…");
-        std::wstring detail = app.update_cancel ? loc(L"Annulation…",L"Canceling…") : label;
-        const auto total = app.update_total.load(), done = std::min(app.update_done.load(), total);
-        if (total && (phase == So5Update::Phase::Download || phase == So5Update::Phase::Extract))
-            detail += L"  " + std::to_wstring(done * 100 / total) + L" % · " + format_size(done) + L" / " + format_size(total);
-        text(g, detail, x + 30, y + 218, panel_width - 60, 27, 13, Color(255, 118, 199, 224), FontStyleBold);
-        SolidBrush track(Color(255, 17, 49, 67)), fill(Color(255, 82, 207, 244));
-        rounded(g, RectF(x + 30, y + 254, panel_width - 60, 12), 6, track);
-        if (total && done) rounded(g, RectF(x + 30, y + 254, std::max<REAL>(12, (panel_width - 60) * double(done) / total), 12), 6, fill);
-        if (!total) {
-            const REAL travel = panel_width - 220;
-            const REAL offset = REAL((GetTickCount64() / 7) % ULONGLONG(std::max<REAL>(1, travel)));
-            rounded(g, RectF(x + 30 + offset, y + 254, 160, 12), 6, fill);
-        }
-        g.FillRectangle(&divider, RectF(x + 30, y + 282, panel_width - 60, 1));
-        button(g, HitModalPrimary, app.modal_primary, x + panel_width - 244, y + 302, 214, 48, false,
-               !app.update_cancel && phase != So5Update::Phase::Install);
-        return;
-    }
-    if (extracting) {
-        const ULONGLONG elapsed_seconds = (GetTickCount64() - app.extraction_started) / 1000;
-        wchar_t elapsed[32]{};
-        swprintf_s(elapsed, L"%02llu:%02llu", elapsed_seconds / 60, elapsed_seconds % 60);
-        const auto total=app.extraction_total.load(),done=app.extraction_done.load();
-        const auto percent=total ? std::min<std::uint64_t>(99,done*100/total) : 0;
-        const std::wstring detail = !total ? loc(L"Analyse du PKG…",L"Analyzing PKG…") : done==total
-            ? loc(L"Finalisation…",L"Finalizing…")
-            : std::to_wstring(percent)+L" % · "+format_size(done)+L" / "+format_size(total);
-        text(g, detail + L" · " + elapsed,
-             x + 30, y + 218, panel_width - 60, 27, 12, Color(255, 118, 199, 224), FontStyleBold);
-        SolidBrush track(Color(255, 17, 49, 67));
-        rounded(g, RectF(x + 30, y + 250, panel_width - 60, 12), 6, track);
-        SolidBrush pulse(Color(255, 82, 207, 244));
-        if(total && done) {
-            const REAL filled=(panel_width-60)*REAL(std::min(.99,double(done)/total));
-            rounded(g,RectF(x+30,y+250,filled,12),std::min<REAL>(6,filled/2),pulse);
-        }
-        g.FillRectangle(&divider, RectF(x + 30, y + 282, panel_width - 60, 1));
-        button(g, HitModalPrimary, app.modal_primary, x + panel_width - 244, y + 302, 214, 48);
-        return;
-    }
-    g.FillRectangle(&divider, RectF(x + 30, y + panel_height - 89, panel_width - 60, 1));
-    if (!app.modal_tertiary.empty()) {
-        const REAL button_width = 194, gap = 12;
-        const REAL start = x + panel_width - (button_width * 3 + gap * 2) - 30;
-        button(g, HitModalSecondary, app.modal_secondary, start, y + panel_height - 70, button_width, 48);
-        button(g, HitModalTertiary, app.modal_tertiary, start + button_width + gap, y + panel_height - 70, button_width, 48);
-        button(g, HitModalPrimary, app.modal_primary, start + (button_width + gap) * 2, y + panel_height - 70, button_width, 48, true);
-    } else if (app.modal_secondary.empty()) {
-        button(g, HitModalPrimary, app.modal_primary, x + panel_width - 224, y + panel_height - 70, 194, 48, true);
-    } else {
-        button(g, HitModalSecondary, app.modal_secondary, x + panel_width - 434, y + panel_height - 70, 194, 48);
-        button(g, HitModalPrimary, app.modal_primary, x + panel_width - 224, y + panel_height - 70, 194, 48, true);
-    }
+    if (app.modal_visible) draw_operation_modal(g, width, height);
 }
 
 void toggle_row(Graphics& g, int id, const std::wstring& label, bool value, REAL x, REAL y, REAL width,bool enabled=true) {
@@ -2602,14 +2572,20 @@ void draw_advanced(Graphics& g, REAL x, REAL y, REAL width, REAL) {
     setting_row(g, HitOverlayLayout, loc(L"Type d’affichage",L"Overlay type"), overlay_layout_label(),
                 item_right, appearance_top + 108, item_width);
     const REAL tools_top=appearance_top+198;
-    card(g,x,tools_top,width,136);
+    card(g,x,tools_top,width,226);
     toggle_row(g,HitPerformanceTools,loc(L"Outils de capture des performances",L"Performance capture tools"),
                app.performance_tools,x+12,tools_top+12,width-24);
     paragraph(g,loc(L"Affiche les boutons de capture dans Journal et diagnostic. Ne démarre aucun enregistrement.",
                    L"Shows capture buttons in Logs and diagnostics. Does not start recording."),
               x+18,tools_top+72,width-36,48,12,Color(255,147,174,188));
 
-    const REAL shortcuts_y=y+1776;
+    toggle_row(g,HitStreamCapture,loc(L"Mode stream",L"Stream mode"),
+               app.stream_capture,x+12,tools_top+116,width-24,!app.busy&&!app.game_running);
+    paragraph(g,loc(L"Diagnostic léger automatique en jeu. Export dans Journal et diagnostic après la partie.",
+                   L"Automatically records a lightweight diagnostic in-game. Export from Logs and diagnostics after playing."),
+              x+18,tools_top+174,width-36,46,12,Color(255,147,174,188));
+
+    const REAL shortcuts_y=tools_top+244;
     card(g,x,shortcuts_y,width,184);
     toggle_row(g,HitFastForward,std::wstring(loc(L"Mode accéléré (maintenir F2)",L"Fast-forward (hold F2)"))+L" ×5",app.fast_forward,x+16,shortcuts_y+16,width-32);
     toggle_row(g,HitFastForwardPad,loc(L"Raccourci manette R2 + L2",L"Controller shortcut R2 + L2"),app.fast_forward_pad,x+16,shortcuts_y+76,width-32,app.fast_forward);
@@ -2631,12 +2607,12 @@ void draw_logs(Graphics& g, REAL x, REAL y, REAL width, REAL height) {
         chip(g, app.detected_title_id, indicator, x + badge_width + 12, top, 170);
         badge_width += 182;
     }
-    const std::wstring export_label = loc(L"Exporter le rapport",L"Export report");
+    const std::wstring export_label = app.stream_capture ? loc(L"Exporter le diagnostic du stream",L"Export stream diagnostics") : loc(L"Exporter le rapport",L"Export report");
     const std::wstring clear_label = loc(L"Effacer l’affichage",L"Clear display");
     const REAL export_width = action_width(g, export_label);
     const REAL clear_width = action_width(g, clear_label);
     const REAL actions_y = top + (badge_width + 24 + export_width + 12 + clear_width > width ? 50 : 0);
-    button(g, HitExportLogs, export_label, x + width - clear_width - 12 - export_width, actions_y, export_width, 40);
+    button(g, HitExportLogs, export_label, x + width - clear_width - 12 - export_width, actions_y, export_width, 40, false, !app.stream_capture || !app.busy);
     button(g, HitClearLogs, clear_label, x + width - clear_width, actions_y, clear_width, 40);
     const REAL console_top = actions_y + 56;
     const REAL console_bottom = y + height;
@@ -2773,7 +2749,7 @@ void render_launcher(Graphics& g, int width, int height) {
     const REAL x = 42, y = kHeaderHeight + 26, content_width = width - 84, content_height = height - y - 34;
     const int page_index = static_cast<int>(app.page);
     const int required = app.page == Page::Controls ? 1200 : app.page == Page::Game ? 900 :
-                         app.page == Page::Advanced ? 2056 : app.page == Page::Video ? 1000 :
+                         app.page == Page::Advanced ? 2168 : app.page == Page::Video ? 1000 :
                          app.page == Page::Tweaks ? tweaks_content_height : app.page == Page::Cheats ? cheats_content_height() : 0;
     app.scroll[page_index]=std::clamp(app.scroll[page_index],0,std::max(0,required-(height-kHeaderHeight-28)));
     const int scroll = app.page == Page::Home ? 0 : app.scroll[page_index];
@@ -2967,6 +2943,20 @@ void hover_at(HWND window,int next) {
     }
 }
 
+void export_stream_diagnostics() {
+    try {
+        std::vector<fs::path> sessions;
+        {std::lock_guard guard(app.mutex);if(app.busy)return;sessions=app.finished_stream_sessions;}
+        const auto result=So5Stream::Export(app.root,std::move(sessions));
+        if(!result.empty()){
+            app.status=std::wstring(loc(L"Diagnostic exporté : ",L"Diagnostics exported: "))+result.filename().wstring();
+            open_path(result.parent_path());
+            return;
+        }
+    } catch(...) {}
+    app.status=loc(L"Aucun diagnostic exportable ou dossier inaccessible.",L"No exportable capture or output folder unavailable.");
+    MessageBoxW(app.window,app.status.c_str(),L"SO5",MB_OK|MB_ICONINFORMATION);
+}
 void export_logs() {
     const fs::path directory = app.root / "out" / "logs";
     std::error_code ec;
@@ -3028,9 +3018,31 @@ void publish_update_event(std::unique_ptr<UpdateEvent> event) {
     PostMessageW(app.window, WM_UPDATE_DONE, 0, 0);
 }
 
+void show_update_check() {
+    show_update_modal(std::wstring(loc(L"Version installée : ",L"Installed version: ")) + kVersion + L"\n\n" +
+        loc(L"Recherche d’une nouvelle version Windows sur GitHub.",L"Checking GitHub for a newer Windows release."),
+        loc(L"Annuler",L"Cancel"), {}, ModalAction::UpdateCheck);
+}
+
+bool finish_update_check() {
+    if (app.modal_visible && app.modal_action == ModalAction::UpdateCheck) {
+        app.modal_visible = false; app.modal_action = ModalAction::None;
+    }
+    const bool show_result = !app.update_check_dismissed;
+    app.update_check_dismissed = false;
+    if (!show_result) { app.update_interactive = false; app.update_notice.reset(); }
+    return show_result;
+}
+
 void check_for_updates(bool interactive) {
+    if (app.update_transfer) return;
     app.update_interactive = app.update_interactive || interactive;
-    if (app.update_running || app.update_transfer) return;
+    if (app.update_running) {
+        if (interactive && !app.modal_visible && !app.update_check_dismissed) show_update_check();
+        return;
+    }
+    app.update_check_dismissed = false;
+    if (interactive) { app.update_notice.reset(); show_update_check(); }
     app.update_running = true; app.update_cancel = false;
     SetTimer(app.window, 3, 100, nullptr);
     app.update_thread = std::thread([] {
@@ -3119,6 +3131,7 @@ void receive_update_event() {
         DestroyWindow(app.window); return;
     }
     if (event->kind == UpdateEvent::Checked) {
+        if (!finish_update_check()) { InvalidateRect(app.window, nullptr, FALSE); return; }
         std::wstring message = L"Updates · installed Windows " + std::wstring(kVersion) + L" · ";
         if (event->checked.release) {
             const auto version = event->checked.release->version.String();
@@ -3290,6 +3303,11 @@ void activate(int id) {
         if (id != HitModalPrimary) return;
         const ModalAction action = app.modal_action;
         app.modal_visible = false; app.modal_action = ModalAction::None;
+        if (action == ModalAction::UpdateCheck) {
+            app.update_cancel = true; app.update_check_dismissed = true;
+            app.update_interactive = false; app.update_notice.reset();
+            return;
+        }
         if (action == ModalAction::ClearCache) clear_cache_confirmed();
         else if(action==ModalAction::ForceFsr3) {
             const auto* gpu=selected_adapter();
@@ -3560,11 +3578,17 @@ void activate(int id) {
     case HitRefresh:
         detect_environment(); update_game_status(); refresh_target_display(true);
         app.runtime_present=fs::is_regular_file(runtime_path()); app.shader_cache_present=fs::is_directory(cache_directory()); break;
-    case HitExportLogs: export_logs(); break;
+    case HitExportLogs: if(app.stream_capture)export_stream_diagnostics();else export_logs(); break;
     case HitPerformanceTools:
         app.performance_tools=!app.performance_tools;
         if(!app.performance_tools) app.performance_capture=false;
         save_settings();break;
+    case HitStreamCapture:
+        if(!app.busy && !app.game_running) {
+            app.stream_capture=!app.stream_capture;
+            save_settings();
+        }
+        break;
     case HitPerformanceCapture:
         if(!app.performance_tools) break;
         if (app.busy) {
@@ -3798,8 +3822,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
         if (app.modal_visible && (wparam == VK_ESCAPE || wparam == VK_RETURN)) {
-            activate(wparam == VK_RETURN && app.modal_style != ModalStyle::Plain ? HitModalPrimary :
-                     app.modal_secondary.empty() ? HitModalPrimary : HitModalSecondary);
+            activate(modal_keyboard_action(wparam == VK_RETURN));
             InvalidateRect(window, nullptr, FALSE); return 0;
         }
         if (app.popup_hit != HitNone) {
@@ -3860,7 +3883,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         }
         RECT client{}; GetClientRect(window, &client);
         const int required = app.page == Page::Controls ? 1200 : app.page == Page::Game ? 900 :
-                             app.page == Page::Advanced ? 2056 : app.page == Page::Video ? 1000 :
+                             app.page == Page::Advanced ? 2168 : app.page == Page::Video ? 1000 :
                              app.page == Page::Tweaks ? tweaks_content_height : app.page == Page::Cheats ? cheats_content_height() : 0;
         const int maximum = std::max(0, required - (static_cast<int>(client.bottom/app.ui_scale) - kHeaderHeight - 28));
         int& offset = app.scroll[static_cast<int>(app.page)];
@@ -4001,6 +4024,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         }
         if (app.auto_minimized && IsIconic(window)) ShowWindow(window, SW_SHOWNOACTIVATE);
         app.auto_minimized = false;
+        if(app.stream_capture)app.page=Page::Logs;
         if (wparam != 0) {
             app.page = Page::Logs;
             FLASHWINFO flash{sizeof(flash), window, FLASHW_TRAY, 3, 0}; FlashWindowEx(&flash);
@@ -4035,7 +4059,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         }
         if (wparam == 3) {
             show_update_notice();
-            if (app.modal_action == ModalAction::UpdateProgress) invalidate_modal();
+            if (app.modal_action == ModalAction::UpdateProgress || app.modal_action == ModalAction::UpdateCheck) invalidate_modal();
             if (!app.update_running && !app.update_notice) KillTimer(window, 3);
             return 0;
         }
@@ -4092,6 +4116,22 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
     int argument_count = 0;
     LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
     const auto launch_mode = So5Shortcuts::Mode(argument_count, arguments);
+    if (arguments && argument_count == 2 && std::wstring_view(arguments[1]) == So5Shortcuts::CreatePerformanceArgument) {
+        LocalFree(arguments);
+        const HRESULT initialized = CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+        if (FAILED(initialized)) return 3;
+        PWSTR desktop = nullptr;
+        HRESULT result = SHGetKnownFolderPath(FOLDERID_Desktop,0,nullptr,&desktop);
+        if (SUCCEEDED(result))
+            result = So5Shortcuts::CreatePerformance(desktop,app.root,executable_directory() / L"Star Ocean 5 Launcher.exe");
+        CoTaskMemFree(desktop);
+        CoUninitialize();
+        MessageBoxW(nullptr, SUCCEEDED(result) ? So5Shortcuts::PerformanceName :
+                    L"Could not create the Performance Compatibility desktop shortcut.",
+                    L"Star Ocean 5 - Performance Compatibility",
+                    MB_OK | (SUCCEEDED(result) ? MB_ICONINFORMATION : MB_ICONERROR));
+        return SUCCEEDED(result) ? 0 : 4;
+    }
     if (arguments && argument_count == 4 && std::wstring(arguments[1]) == L"--operation-ui-test") {
         const fs::path output = arguments[2]; app.root = arguments[3]; LocalFree(arguments);
         return operation_ui_test(output);
@@ -4158,6 +4198,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
     app.config = app.root / "out" / "launcher.ini";
     load_settings();
     app.quick_launch = launch_mode == So5Shortcuts::LaunchMode::QuickPlay;
+    app.performance_compatibility = launch_mode == So5Shortcuts::LaunchMode::PerformanceCompatibility;
     detect_environment();
     app.runtime_present=fs::is_regular_file(runtime_path());
     app.shader_cache_present=fs::is_directory(cache_directory());

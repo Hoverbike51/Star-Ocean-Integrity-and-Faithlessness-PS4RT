@@ -8,6 +8,71 @@ the original game's complete source code.
 
 [README](README.md) · [Launcher guide](docs/LAUNCHER_GUIDE.md) · [In-game menu guide](docs/IN_GAME_MENU_GUIDE.md)
 
+## 1.1.4 — Essentiel dialogs and guarded runtime recovery
+
+- Fix Fidel remaining stationary with the full late-game party during exploration.
+  Reinitialize native follow only in the verified stale-stop state.
+- Start the reselect-leader instruction on a new line in Tweaks.
+- Return eligible alternate exploration leaders to Fidel at the verified Private
+  Action entry, before native party preparation. Confirmed in Miki's tested
+  Private Action; behavior in other scenes is not yet verified.
+- Confirmed locally: the two tested Welch entries no longer trigger repeated leader switches;
+  Fidel follows other leaders in the tested late-game, full-party save.
+- Allow live resolution and 3D aspect changes on the verified executable profile in
+  Windowed + All, limited to modes available on the selected monitor. Preserve HUD
+  proportions and reset temporal history when geometry changes. This does not resolve
+  the remaining camera-dependent artifacts.
+- Mask the temporary 16:9 fallback during supported widescreen map links and
+  in-game save loads, then reveal the new scene at the selected aspect ratio.
+- Extend verified black loading masks to the entire render target, without changing
+  their blend or alpha. Keep foreground HUD and menu background treatment separate.
+- Add separate GitHub issue forms for bug reports and feature requests.
+- Add an opt-in Performance Compatibility launcher shortcut for Issue #11.
+  Standard launch keeps the original scheduling; the compatibility launch lets Windows
+  place game threads without changing priorities. Diagnostics record the active policy.
+- Add opt-in Stream mode under Advanced. It collects lightweight gameplay and
+  frame-pacing diagnostics during play and exports them locally as a ZIP from
+  Logs and diagnostics. Local endurance and export passed; multi-hour OBS
+  streaming and an independent overhead comparison are not yet verified.
+- Validate OS-enabled AVX state at startup. This does not certify AVX1 gameplay compatibility.
+- Add regression checks for requested ultrawide render sizes at 3440 x 1440;
+  the reported visual artifact remains open.
+
+- Apply the shared Essentiel layout to launcher/game closing, forced-stop prompts,
+  busy notices, cache confirmation, upscaler warnings, HUD-folder errors and game
+  compatibility notices. Preserve their existing actions and conservative keyboard defaults.
+- Show a cancelable activity bar during manual update checks. Reuse an already-running
+  background check and suppress its result when the user cancels.
+- Fit translated action labels to the footer, stacking long actions when necessary;
+  align selection panels with the same frame and add an explicit close button.
+- Style the root launcher's startup-error window using Windows-only drawing dependencies;
+  retain the full system error text and Ctrl+C copying.
+- Cover 23 operation states across all 12 languages and two window sizes, plus the
+  standalone startup popup. Checks do not download, extract or start the game.
+- Set the source/player version to **1.1.4** and Windows resources to **1.1.4.0**.
+  Append the launcher guide and retain existing illustrations and PDF editions.
+- Guard exploration leader changes with the verified native scene-task predicate.
+  Cancel stale choices when their map, party or native control context changes.
+  Keep the saved preference without replaying it over native transitions; Fidel takes
+  over when the game resets the lead. Update the Tweaks description to match.
+  Explicit eligible manual changes remain immediate.
+- Allow Fidel's existing native follow repair to recognize the previously selected
+  leader and retry after an observed temporary script/movement lock is released.
+  Retain bounded attempts, native eligibility checks and script ownership.
+- Reset each audio port's queued PCM and drift estimate after an output interruption
+  longer than 250 ms (or eight buffer periods, whichever is greater), including grouped
+  outputs. Report interruption resets/failures without reopening the audio device.
+- Add deterministic scene-task/map/party/follower regressions and a real SDL queue test
+  for normal cadence, short stalls, long pauses, grouped outputs, speed and downmix.
+  Include the audio test in the normal Windows test-build list.
+
+> [!NOTE]
+> Runtime changes are bounded safeguards, pending gameplay validation. They do not
+> certify savepoint/Private Action compatibility, every Fidel follower case or hardware
+> recovery after hibernation. Residual rendering artifacts remain open.
+> Standard scheduling, thread priorities and the Crowbar protocol are unchanged;
+> the Issue #11 compatibility launch only changes host thread placement.
+
 ## 1.1.3 — Cockpit operation panels and Technical overlay
 
 - Replace the launcher update dialogs with the **Essentiel** Cockpit layout under

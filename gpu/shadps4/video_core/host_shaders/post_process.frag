@@ -12,6 +12,8 @@ layout (push_constant) uniform settings {
     float gamma;
     bool hdr;
     bool srgb_input;
+    float transition_brightness;
+    bool already_processed;
 } pp;
 
 const float cutoff = 0.0031308, a = 1.055, b = 0.055, d = 12.92;
@@ -34,11 +36,17 @@ vec3 degamma(vec3 rgb) {
 }
 
 void main() {
+    if (pp.transition_brightness <= 0.0) {
+        color = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
     vec4 color_linear = texture(texSampler, uv);
-    if (pp.hdr) {
+    if (pp.hdr || pp.already_processed) {
         color = color_linear;
     } else {
         if (pp.srgb_input) color_linear.rgb = degamma(color_linear.rgb);
         color = vec4(gamma(color_linear.rgb), color_linear.a);
     }
+    if (pp.transition_brightness < 1.0)
+        color.rgb *= pp.transition_brightness;
 }

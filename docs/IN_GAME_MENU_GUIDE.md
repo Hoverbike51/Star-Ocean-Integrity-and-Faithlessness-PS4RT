@@ -1,6 +1,6 @@
 # Star Ocean 5 In-game Menu Guide
 
-**Windows 10/11 x64 · Version 1.1.3**
+**Windows 10/11 x64 · Version 1.1.4**
 
 🟦 **DISPLAY** · 🟩 **IMAGE** · 🟨 **TWEAKS** · 🟥 **DIAGNOSTICS**
 
@@ -23,7 +23,7 @@ differ from the currently applied render state.
 > [!WARNING]
 > **Remaining visual limitation:** camera-dependent shader/texture patterns can still
 > appear in some locations, including with reconstruction disabled. Their definitive
-> correction is not included in 1.1.3; include the ratio, applied render size and an
+> correction is not included in 1.1.4; include the ratio, applied render size and an
 > exported diagnostic when reporting them.
 
 ## Contents
@@ -68,8 +68,8 @@ does not mean it has changed the current game session.
 | Setting | Use it to | Application |
 | --- | --- | --- |
 | Display mode | Choose Windowed, Borderless or Fullscreen. | Live, subject to display checks. |
-| Aspect ratio | Filter verified output sizes. | Filter is live; a different custom 3D projection requires restart. |
-| Output resolution | Select a supported presentation size for the target monitor. | Live within the session's projection constraints. |
+| Aspect ratio | Filter verified output sizes. | Filter is live. A compatible projection can change in Windowed + All on the verified profile. |
+| Output resolution | Select a supported presentation size for the target monitor. | Live within monitor and session limits; see Windowed + All below. |
 | Image fitting | Preserve proportions or stretch the window presentation. | Live; available in Windowed mode. |
 
 ![Display](images/readme/custom_menu/1_ingame_custom_display.png)
@@ -96,11 +96,16 @@ manual mouse resizing remains possible. Exclusive fullscreen requires a verified
 The preview illustrates fitting; it does not prove a new internal render size.
 On the guarded `CUSA03219` / `APP_VER 01.00` executable, the source supports real
 `4:3`, `16:10`, `21:9` and `32:9` scene projections. The narrow-format HUD and loading-mask updates have been accepted in local testing.
-Choose the ratio before launch; the in-game output list retains
-that session's projection ratio. Foreground menus and prerendered videos keep their
-proportions. Supported menu backgrounds can fill the output independently through a HUD preset.
+Start with **Windowed + All**, select a supported **Output resolution** in **Display**
+and choose **Resume** to apply its projection. Outside that mode, select the ratio
+before launch. Foreground menus and prerendered videos retain their proportions;
+supported menu backgrounds can fill the output independently through a HUD preset.
 Other executables use the original `16:9` projection. Internal input dimensions are
-shown separately in Image.
+shown separately in **Image**.
+
+In tested **21:9** and **32:9** cases, a full-window fade masks the internal 16:9
+fallback for automatic zone changes, the scripted door and in-game save loading.
+It does not change prerendered video or the native transition projection.
 
 > [!IMPORTANT]
 > **Output resolution**, **3D input resolution** and **HUD layout** are separate settings.
@@ -285,10 +290,21 @@ left/right when the current party/game state permits it. Native transition guard
 repeated entrance triggering. Cycling is blocked while **L2 or R2** is held. Changes
 selected inside the menu take effect after **Resume** when the game state allows them.
 
+In **1.1.4**, queued choices are rejected if the map, party or native control context
+changes. Your exploration choice is saved but is not automatically reapplied.
+The game returns control to Fidel at area transitions. A leader chosen in combat can
+remain active when exploration resumes. Native scene-task guards still block manual
+changes during verified transitional task phases.
+
 > [!WARNING]
-> **Fidel follower issue remains open.** In some locations Fidel can stop following a
-> different exploration leader. Restore Fidel as leader if this happens. The latest update
-> does not claim to solve every location-dependent follower failure.
+> **Fidel follower repair:** 1.1.4 fixes the verified full-party follow failure.
+> Location-specific issues can still occur; restore Fidel as leader if needed.
+
+> [!CAUTION]
+> At the verified Private Action entry, eligible alternate leaders return to **Fidel**
+> before the scripted sequence. Savepoints and untested actions may behave differently;
+> use **Fidel** for a failing sequence and keep a separate save slot. The follow repair respects native script locks and does not teleport
+> characters. See the [1.1.4 verification checklist](RELEASE.md#in-game-verification-for-the-corrective-changes).
 
 ### Camera fixes
 
@@ -442,7 +458,7 @@ the interface pictured remains applicable to the unchanged controls.
 | Supported reconstruction provider and sharpening | Live, subject to runtime checks and fallback. |
 | Quality preset / manual internal resolution | Attempted on menu closure; subject to scene and resource validation. |
 | Compatible HUD JSON layout | Queued/applied by the runtime; inspect the apply status and resume. |
-| Custom 3D projection ratio | Select before launch; restart the game to change it. |
+| Custom 3D projection ratio | Live via a compatible output in Windowed + All on the verified profile; otherwise choose before launch. |
 | Anisotropic filtering | Next game launch; the current-session readout stays separate. |
 | VSync, frame-rate cap and asynchronous shader setting | Live runtime controls. |
 | Vibration strength and performance-overlay controls | Live. |
@@ -503,4 +519,4 @@ changing counters cannot make the panel jump horizontally.
 > These are diagnostic readings, not a confirmed explanation of every slowdown.
 > CPU-only interface tests do not measure Vulkan submission, GPU rendering, font-texture
 > uploads or the game's actual frame cost. Residual rendering artifacts remain a separate
-> known issue in 1.1.3, including when reconstruction is disabled.
+> known issue in 1.1.4, including when reconstruction is disabled.

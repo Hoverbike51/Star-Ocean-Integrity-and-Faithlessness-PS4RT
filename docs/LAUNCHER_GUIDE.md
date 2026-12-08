@@ -1,12 +1,12 @@
 # Star Ocean 5 Launcher Guide
 
-**Windows 10/11 x64 · Version 1.1.3**
+**Windows 10/11 x64 · Version 1.1.4**
 
 🟦 **SET UP** · 🟩 **PLAY** · 🟨 **CUSTOMIZE** · 🟥 **TROUBLESHOOT**
 
 The Cockpit launcher prepares your own PS4 game files, manages settings and starts the
 Windows runtime. Screenshot paths and values are examples, not installation defaults.
-This guide follows Windows 1.1.3; existing screenshots illustrate the 1.1.0 interface.
+This guide follows Windows 1.1.4; existing screenshots illustrate the 1.1.0 interface.
 Some screenshots capture a pending setting, so the value selected in a screenshot is not necessarily the value already
 applied to a running game.
 
@@ -25,7 +25,7 @@ applied to a running game.
 > [!WARNING]
 > **Remaining visual limitation:** camera-dependent shader/texture patterns can still
 > appear in some locations, including with reconstruction disabled. Their definitive
-> correction is not included in 1.1.3; include the ratio, applied render size and an
+> correction is not included in 1.1.4; include the ratio, applied render size and an
 > exported diagnostic when reporting them.
 
 ## Contents
@@ -39,8 +39,10 @@ applied to a running game.
 - [Controls](#controls)
 - [Advanced](#advanced)
 - [Logs and diagnostics](#logs-and-diagnostics)
+- [Stream diagnostics (opt-in)](#stream-diagnostics-opt-in)
 - [Performance probe 1.1.1](#performance-probe-111)
 - [Cockpit operation panels 1.1.3](#cockpit-operation-panels-113)
+- [Complete Essentiel dialogs 1.1.4](#complete-essentiel-dialogs-114)
 - [Known issues and troubleshooting](#known-issues-and-troubleshooting)
 
 ## First launch
@@ -206,6 +208,17 @@ application icon and the stable application entry point. Keep the player folder 
 after moving it, recreate the links from its launcher. Older `Star Ocean 5` links can be
 removed manually once the new links have been created.
 
+**Performance Compatibility (Issue #11):** the two standard links are unchanged.
+Close the launcher, then run the following command in PowerShell from the player folder:
+
+```powershell
+& ".\Star Ocean 5 Launcher.exe" --create-performance-compatibility-shortcut
+```
+
+Open **Star Ocean 5 Launcher - Performance Compatibility** from the desktop, then
+click **Play**. It lets Windows place game threads without changing priorities or
+save settings. Use the standard launcher for standard behavior.
+
 ## Cheats
 
 > [!TIP]
@@ -251,7 +264,7 @@ Configure startup choices here. During play, use the matching **Tweaks** tab in 
 
 | Adjustment | Control | Result |
 | --- | --- | --- |
-| Change leader (Let Me Lead! Fidel!) | Enable, then use **O / P** or D-pad **left / right** during exploration. | Cycle eligible party members. The saved choice is restored when the game state permits it. |
+| Change leader (Let Me Lead! Fidel!) | Enable, then use **O / P** or D-pad **left / right** during exploration. | Cycle eligible party members. Your choice is saved, but area transitions return control to Fidel. |
 | Camera fixes | Original / Light damping / Damped follow. | Adjust the game's positional follow response. |
 | HUD adjust | Choose a compatible JSON preset. | Apply mapped HUD placement, scale and visibility. |
 
@@ -259,9 +272,9 @@ Leader cycling is blocked while **L2 or R2** is held. After switching, move clea
 entrance before using it; transition guards reduce repeated entrance triggers.
 
 > [!WARNING]
-> **Known issue — Fidel's follow behaviour:** Fidel can still fail to follow the party in
-> some locations when another character leads. This is not considered fixed in 1.1.3.
-> Restore Fidel as leader if this occurs. Save normally before testing a different leader.
+> **Fidel's follow behaviour:** 1.1.4 repairs a verified case in which Fidel stopped
+> following the full party under another leader. Other locations are not certified.
+> Restore Fidel as leader if the problem occurs.
 
 **Camera fixes** preserves manual rotation and collision handling. Damped follow softens
 abrupt positional movement; it does not lock camera height, fully remove terrain-induced
@@ -316,11 +329,10 @@ the initial client dimensions, and manual mouse resizing remains possible.
 ### Rendering controls
 
 The source supports adjusted 3D projections for `4:3`, `16:10`, `21:9` and `32:9`
-on the guarded `CUSA03219` / `APP_VER 01.00` path. Choose the output before launch;
-changing the projection ratio requires restarting the game. The `4:3` and `16:10`
-paths and their HUD/loading-mask corrections have been accepted in local testing.
-Unsupported executables retain the original
-`16:9` projection. Monitor-mode validation still applies.
+on the guarded `CUSA03219` / `APP_VER 01.00` path. To change it while playing,
+start with **Windowed + All**, select a supported output in the in-game **Display**
+tab and resume. Otherwise choose the ratio before launch. Unsupported executables
+retain the original `16:9` projection. Monitor-mode validation still applies.
 
 This does not automatically reposition every HUD element: use a compatible HUD layout.
 Prerendered video retains its original proportions. Foreground game menus remain centered;
@@ -331,6 +343,14 @@ With reconstruction **Disabled**, manual internal scene sizes include `720p`, `1
 and `2160p`, subject to runtime/device checks. With FSR/DLSS enabled, its presets own the
 input size. Output resolution, internal scene resolution and original UI texture quality
 are different things. A higher internal size does not replace source textures.
+
+For a pixelation report at `3440 x 1440`, keep the camera in the same position and
+compare with reconstruction **Disabled** as a baseline. With the guarded widescreen
+projection active, a Quality preset requests about `2294 x 960`; Native (100%)
+requests `3440 x 1440`. These are targets, not measured output from the game.
+Record **Applied render resolution** after closing the menu along with the active
+provider and preset. If blocks or patterns remain with reconstruction disabled,
+report them as a rendering artifact rather than assuming an FSR or DLSS fault.
 
 | Control | What to expect |
 | --- | --- |
@@ -608,11 +628,11 @@ CPU or driver fault from a low aggregate usage reading alone.
 | Wrong or empty game information | Select the extracted game directory itself and wait for validation. |
 | A rendering preset is refused | Return to previous working preset; see the [experimental preset limits](IN_GAME_MENU_GUIDE.md#the-presets). Export diagnostics after the refusal. |
 | Pixelation, a bottom-edge line or a black scene | Note the active provider, preset and applied input size. Compare the same route with reconstruction disabled, then export diagnostics. Do not assume FXAA fixes a reconstruction failure. |
-| Camera-dependent patterns remain at a custom aspect ratio | Known residual rendering issue in 1.1.3. Compare the same scene with reconstruction off, note the ratio and applied render size, then export diagnostics; switching off reconstruction may not remove it. |
-| Fidel stops following another leader | Restore Fidel as leader. Location-dependent follower failures remain a known issue in 1.1.3. |
+| Camera-dependent patterns remain at a custom aspect ratio | Known residual rendering issue in 1.1.4. Compare the same scene with reconstruction off, note the ratio and applied render size, then export diagnostics; switching off reconstruction may not remove it. |
+| Fidel stops following another leader | Restore Fidel as leader. Location-dependent follower failures remain a known issue in 1.1.4. |
 | HUD preset has no effect | Refresh the library, check game/ratio compatibility and the apply status, then test a mapped group. Subtitle adjustment remains incomplete. |
 | Title-screen globe remains 16:9 | This scene still has a separate aspect-ratio limitation; do not stretch the complete UI/video presentation to compensate. |
-| Temporary 16:9 framing at a zone boundary | Some transition states can still restore the game's original framing briefly. This is separate from the full-window loading blackout. |
+| Temporary 16:9 framing at a zone boundary | A full-window fade masks the native fallback on tested 21:9/32:9 map links and in-game save loads, without changing the underlying projection. If a flash remains, report the ratio and the route or save. |
 | FSR is slower on older hardware | Compare with Upscaling disabled, keeping the same scene and output resolution. |
 | Saves are not found | Check the displayed save path, Title ID and save-slot folder structure. |
 | Backups cannot be replaced | Close the launcher before replacing completed backup snapshots. |
@@ -697,3 +717,71 @@ the panel or move its value column; changing its language, scale or viewport can
 > status/bar and cancel action; repeated identical logs no longer force a full-window
 > repaint. Full initial paints, resizing, font loading and page changes have separate costs.
 > See [native UI validation](UI_VALIDATION.md) for reproducible checks and measured limits.
+
+
+## Complete Essentiel dialogs 1.1.4
+
+🟦 **INFORMATION** · 🟨 **CAUTION** · 🟩 **CLEAR ACTIONS**
+
+Closing, update checks and remaining notices now use the same navy cards, cyan
+frame and action footer as the update/PKG panels above. All 12 launcher languages
+are supported. Long translated actions move to separate rows when needed.
+
+| Window | What to expect | Safe way back |
+| --- | --- | --- |
+| **Close launcher?** | Confirms closing an idle launcher. | **Cancel**, Escape or Enter keeps it open. |
+| **Game is running** | Offers cancel, minimize or stop, with a separate forced-stop warning if needed. | Cancel/Escape/Enter keeps the session; minimizing leaves the game running. |
+| **Operation in progress** | Explains why closing is temporarily unavailable. | Acknowledge the notice; let the operation finish. |
+| **Check for updates** | Shows the installed version and a moving activity bar while GitHub is queried. | **Cancel** or **×** dismisses the check and suppresses a late result. |
+| **Update result** | Reports the available release, current version or connection error. | Read the message, then dismiss it or choose the offered action. |
+| **Clear shader cache?** | Requests confirmation before deletion. | Cancel/Escape/Enter leaves the cache untouched. |
+| **Upscaler / game compatibility** | Explains unavailable reconstruction or an unsupported/untested edition. | Read the caution before accepting any optional override. |
+| **Selection panel** | Uses a matching frame, **×**, scroll controls and available choices. | **×**, outside click or Escape dismisses it. |
+| **Startup error** | Shows the executable path and Windows error if the graphical launcher cannot start. | **OK**, **×**, Enter or Escape closes it; Ctrl+C copies the full error text. |
+
+> [!NOTE]
+> Update checking has no measurable download percentage, so its bar is indeterminate.
+> **Checking alone never installs an update.** Download/install still requires the
+> separate release offer and your action. An already-running background check is reused.
+
+> [!TIP]
+> If the root launcher reports a startup error, copy the message with **Ctrl+C** and
+> check that the complete player package was extracted. That fallback uses the Windows
+> system language for error text; it does not require the main launcher's assets or DLLs.
+
+See [native UI validation](UI_VALIDATION.md) for the isolated checks. These dialog changes
+do not alter gameplay, the renderer or the existing Crowbar integration.
+
+## Guarded runtime recovery in 1.1.4
+
+🟦 **LEADER CONTEXT** · 🟨 **GAMEPLAY TESTING** · 🟩 **AUDIO RECOVERY**
+
+| Change | What you should notice | Limit |
+| --- | --- | --- |
+| Leader context guards | Stale choices cannot carry into a different map or party; the saved preference is not automatically reapplied. | Manual changes remain subject to native eligibility. Eligible alternate leaders return to Fidel at a verified Private Action entry; other scenes and savepoints are not certified. |
+| Fidel follow repair | An old leader reference or a released temporary script lock can allow the existing repair to resume. | Attempts stay bounded; no teleport or forced script takeover. Location-specific failures remain possible. |
+| Audio after interruption | Each output port clears stale PCM and drift estimates after a gap longer than 250 ms or eight buffer periods, whichever is greater. | Short stalls retain normal behavior. This does not recreate a lost hardware device or guarantee hibernation support. |
+
+There is no new option to configure. The runtime summary adds **interruption resets**
+and **reset failures** to its audio counters. A reset count records a recovery attempt,
+not proof that the physical device resumed correctly. Standard launch keeps the usual
+thread placement and priorities. The Crowbar protocol is unchanged.
+
+> [!TIP]
+> Follow the [in-game verification checklist](RELEASE.md#in-game-verification-for-the-corrective-changes)
+> with a separate save slot. For graphics or performance failures, export a fresh
+> diagnostic and performance capture from the affected session; earlier 1.1.1 captures
+> cannot validate the new runtime guards.
+
+## Stream diagnostics (opt-in)
+
+In the native launcher, enable **Advanced → Stream mode**, below the performance capture tools. The setting is off by default and cannot be changed while the game is running. It records a smaller set of events than the detailed performance capture: state changes, 30-second frame pacing summaries, and process CPU and memory samples. It does not record inputs, saves, video, audio or raw console text in the stream export.
+
+After the game ends, open **Logs and diagnostics → Export stream diagnostics** while Stream mode is still enabled. If Quick Play closed the launcher, reopen the launcher normally first. The ZIP is created locally under `out/stream-exports`; nothing is uploaded. A capture spans up to eight 1 MiB segments per session. Old session directories remain local until explicitly cleaned.
+
+Local validation: the game remained open for 1 h 04 min, including eight complete
+replays (about 33 minutes of active replay). Collection and the launcher ZIP export
+were verified. This is not a multi-hour OBS test or a measurement of overhead.
+Stream mode replaces the detailed performance capture for that launch; turn off
+Stream mode to use the detailed capture. An interrupted session can be exported
+without being reported as a clean exit.

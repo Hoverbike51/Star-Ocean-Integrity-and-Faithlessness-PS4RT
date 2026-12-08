@@ -18,6 +18,9 @@ typedef struct {
 } So5DiagThread;
 /* Set once at capture startup. Fixed storage, no allocation or logging on wait paths. */
 void so5_diag_enable(int enabled);
+enum { SO5_AFFINITY_NOT_INITIALIZED, SO5_AFFINITY_STANDARD, SO5_AFFINITY_WINDOWS };
+void so5_diag_set_thread_affinity(unsigned mode);
+const char *so5_diag_thread_affinity_name(void);
 So5DiagScope so5_diag_begin(unsigned phase, uintptr_t object);
 void so5_diag_end(So5DiagScope scope);
 void so5_diag_thread_exit(void);

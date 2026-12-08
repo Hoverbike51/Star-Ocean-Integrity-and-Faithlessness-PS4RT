@@ -11,10 +11,70 @@
 #include "ps4rt_presentation_trace.h"
 #include "ps4rt_ui_layout_trace.h"
 #include "ps4rt_ultrawide.h"
+#include "ps4rt_portal_fade.h"
 #include "ps4rt_scene_preset.h"
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "video_core/renderer_vulkan/scene_resolution.h"
 int main(int argc,char** argv) {
+    { // 32:9 transition: a stale host frame can never reopen the mask.
+        using namespace Ps4RtPortalFade;
+        Continuity mask;
+        assert(mask.Update(100,9,1,true,true,1).hold);
+        const auto blank=mask.Update(500,9,1,true,true,1);
+        assert(blank.ack==9 && blank.light==0);
+        assert(mask.Update(517,0,1,true,true,1).light==0);
+        assert(mask.Update(700,0,1,true,false,0).light==0);
+        assert(mask.Update(720,0,1,true,true,1).light==0);
+        assert(mask.Update(800,0,2,true,false,1).light==0);
+        for(unsigned n=0;n<Continuity::ConfirmFrames;++n)
+            assert(mask.Update(900+n*16,0,2,true,true,1).light==0);
+        assert(mask.Update(1030,0,2,true,true,1).light>0);
+        assert(mask.Update(1200,0,2,true,true,1).light==1);
+        constexpr auto load=LoadChoiceTicketBit|42;
+        Continuity save;
+        const auto first=save.Update(100,load,1,true,true,1);
+        assert(!first.hold && first.light==0 && first.ack==load);
+        static_assert(DecideLoadChoice(load,42,0)==Release::Wait);
+        static_assert(DecideLoadChoice(load,load,0)==Release::Run);
+        static_assert(DecideLoadChoice(load,0,999)==Release::Wait);
+        static_assert(DecideLoadChoice(load,0,1000)==Release::Run);
+        assert(save.Update(115,0,1,true,true,1).light==0);
+        assert(save.Update(2515,0,1,true,true,1).light==0);
+        for(unsigned n=0;n<Continuity::ConfirmFrames;++n)
+            assert(save.Update(2600+n*16,0,2,true,true,1).light==0);
+        assert(save.Update(2750,0,2,true,true,1).light>0);
+        Continuity cancelled;
+        cancelled.Update(100,11,1,true,true,1);
+        cancelled.Update(500,0,1,true,true,1);
+        assert(cancelled.Update(1170,0,1,true,true,1).hold);
+        assert(cancelled.Update(1350,0,1,true,true,1).light==1);
+    }
+    { // Windowed All uses exactly the supplied monitor mask, independent of startup aspect.
+        using namespace Ps4RtUltrawide;
+        const int standard=Ps4RtOutput::Find(1920,1080), wide=Ps4RtOutput::Find(3440,1440);
+        const int five_four=Ps4RtOutput::Find(1280,1024), three_two=Ps4RtOutput::Find(2256,1504);
+        const auto modes=(1ull<<standard)|(1ull<<wide)|(1ull<<five_four)|(1ull<<three_two);
+        session_output=standard;
+        assert(OutputModes(modes,true,Ps4RtOutput::All)==modes);
+        assert(OutputModes(modes,false,Ps4RtOutput::All)==SessionModes(modes));
+        assert(!(OutputModes(modes,false,Ps4RtOutput::All)&(1ull<<wide)));
+        assert(LiveSupports(five_four) && LiveSupports(three_two));
+        live_available=true;
+        live_request=wide;
+        ConfirmLiveProjection(Ratio(wide));
+        live_request=five_four;
+        assert(!CommitLiveProjection(five_four)); // do not apply a stale confirmation
+        ConfirmLiveProjection(Ratio(five_four));
+        assert(CommitLiveProjection(five_four));
+        auto size=Content(five_four);
+        assert(size.width==1280 && size.height==1024);
+        live_request=standard;
+        ConfirmLiveProjection(Ratio(standard));
+        assert(CommitLiveProjection(standard));
+        size=Content(standard);
+        assert(size.width==1920 && size.height==1080);
+        live_available=false;live_request=-1;live_confirmed=-1;session_output=-1;
+    }
     Vulkan::SceneResolution::InputReadiness readiness;
     for(unsigned i=1;i<Vulkan::SceneResolution::InputReadiness::Limit;++i) {
         assert(!readiness.Observe(false));assert(!readiness.Exhausted());
@@ -100,6 +160,17 @@ int main(int argc,char** argv) {
     assert(!Enabled() && !(SessionModes(~0ull)&(1ull<<Ps4RtOutput::Find(3440,1440))));
     assert(Content(Ps4RtOutput::Find(3440,1440)).width==2560);
     session_output=-1;
+    for(const auto dims:{Ps4RtOutput::Size{1600,1200},Ps4RtOutput::Size{1920,1080},
+                         Ps4RtOutput::Size{1920,1200},Ps4RtOutput::Size{3440,1440},
+                         Ps4RtOutput::Size{3840,1080}}) {
+        const auto foreground=Hud(dims.width,dims.height);
+        assert(foreground.scale_x==foreground.scale_y);
+        assert(std::abs(foreground.offset_x*2+1920*foreground.scale_x-dims.width)<.001f);
+        assert(std::abs(foreground.offset_y*2+1080*foreground.scale_y-dims.height)<.001f);
+        const auto fill=Background(dims.width,dims.height,true);
+        assert(fill.left==0 && fill.right==dims.width);
+        assert(fill.top==0 && fill.bottom==dims.height);
+    }
     const auto normal=Hud(1920,1080);
     assert(normal.scale_x==1 && normal.offset_x==0 && normal.offset_y==0);
     // Regression: the camera already reported 32:9, but an early UI snapshot

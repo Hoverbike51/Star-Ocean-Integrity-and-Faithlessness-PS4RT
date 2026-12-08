@@ -364,7 +364,7 @@ static std::pair<u32, u32> GetDrawOffsets(
 
 bool Rasterizer::FullScreenBlackMask(const GraphicsPipeline* pipeline,bool indexed,u32 index_offset) {
     const auto& regs=Regs();
-    if(!Ps4RtUltrawide::Enabled() || !Ps4RtHud::Active() || !cb_descs[0].first ||
+    if((!Ps4RtUltrawide::Enabled() && !Ps4RtUltrawide::live_available) || !cb_descs[0].first ||
        !DisplayRegistry::IsDisplayBuffer(texture_cache.GetImage(cb_descs[0].first).info.guest_address)) return false;
     const auto* vertex_stage=pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
     const auto* pixel_stage=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
@@ -1086,11 +1086,12 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         scene_started = false;
         upscaler->BeforeDisplay();
         camera_motion->OnDisplayPass(cb_descs[0].first);
-        if (upscaler->OnFrameStart()) {
+        const bool geometry_reset=upscaler->OnFrameStart(last_display_buffer);
+        if (geometry_reset) {
             object_motion->InvalidateHistory();
             camera_motion->InvalidateHistory();
         }
-        camera_motion->SetJitter(upscaler->Jitter());
+        camera_motion->SetJitter(upscaler->Jitter(),geometry_reset);
         object_motion->OnFrameStart();
         ;
 
@@ -1263,8 +1264,16 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         draw_jitter = upscaler->Jitter();
     }
     TraceScenePass(pipeline,state);
-    UpdateDynamicState(pipeline, is_indexed);
-    ;
+    UpdateDynamicState(pipeline, is_indexed,state.width,state.height);
+    if(full_black_mask && state.width && state.height) {
+        // Only a verified full-frame black quad bypasses UI fitting. Keep its
+        // original blend/alpha, but cover the physical render target.
+        const Viewports full_view{vk::Viewport{0.f,0.f,float(state.width),float(state.height),0.f,1.f}};
+        const Scissors full_scissor{vk::Rect2D{{0,0},{state.width,state.height}}};
+        auto& dynamic=scheduler.GetDynamicState();
+        dynamic.SetViewports(full_view);
+        dynamic.SetScissors(full_scissor);
+    }
     scheduler.BeginRendering(state);
 
     const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
@@ -1401,7 +1410,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         draw_jitter = upscaler->Jitter();
     }
     TraceScenePass(pipeline,state);
-    UpdateDynamicState(pipeline, is_indexed);
+    UpdateDynamicState(pipeline, is_indexed,state.width,state.height);
     ;
     scheduler.BeginRendering(state);
 
@@ -2859,8 +2868,10 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
     // Do this before the memo lookup, including on a cached first scene draw.
     const auto& settings = Ps4RtSettings::Get();
     if (settings.native_scene && gbuffer_draw &&
-        (upscaler->ManualRaster() || (settings.scene_preset >= 0 &&
-         settings.upscaler != Ps4RtSettings::UpscalerOff))) scene_started = true;
+        (upscaler->ManualRaster() || (settings.upscaler != Ps4RtSettings::UpscalerOff &&
+         SceneResolution::UsesTemporalSceneTargets(settings.scene_preset,
+                                                    Ps4RtUltrawide::Enabled()))))
+        scene_started = true;
     // ps4rt: RenderStateMemo (see BeginMemo).
     const bool memo_on = !Ps4RtToggle::Disabled(Ps4RtToggle::RenderStateMemo) && !false;
     
@@ -3406,8 +3417,9 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     }
 }
 
-void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
-    UpdateViewportScissorState(pipeline);
+void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed,
+                                    u32 width, u32 height) const {
+    UpdateViewportScissorState(pipeline,width,height);
     UpdateDepthStencilState();
     UpdatePrimitiveState(is_indexed);
     UpdateRasterizationState();
@@ -3420,7 +3432,7 @@ void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool
                              [&](auto&& command) { scheduler.Record(std::move(command)); });
 }
 
-void Rasterizer::UpdateViewportScissorState(const GraphicsPipeline* pipeline) const {
+void Rasterizer::UpdateViewportScissorState(const GraphicsPipeline* pipeline,u32 width,u32 height) const {
     const auto& regs = Regs();
 
     const auto combined_scissor_value_tl = [](s16 scr, s16 win, s16 gen, s16 win_offset) {
@@ -3548,7 +3560,12 @@ void Rasterizer::UpdateViewportScissorState(const GraphicsPipeline* pipeline) co
         if (target_scale[0] != 1.0f || target_scale[1] != 1.0f || target_offset[0] || target_offset[1]) {
             const bool layout=Ps4RtHud::Active()&&Ps4RtUltrawide::Enabled()&&
                 Ps4RtHud::VertexProgram(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash);
-            const auto output=Ps4RtUltrawide::Content(Ps4RtSettings::Get().output_res);
+            // The scissor must use the same actual attachment as the viewport.
+            // A completed display snapshot may still have the prior format.
+            const auto output=Ps4RtUltrawide::live_available && width && height &&
+                width<=32768 && height<=32768?
+                Ps4RtOutput::Size{int(width),int(height)}:
+                Ps4RtUltrawide::Content(Ps4RtSettings::Get().output_res);
             const auto box=Ps4RtUltrawide::HudScissor(output.width,output.height,
                 {vp_scsr.top_left_x,vp_scsr.top_left_y,
                  vp_scsr.top_left_x+s32(vp_scsr.GetWidth()),vp_scsr.top_left_y+s32(vp_scsr.GetHeight())},

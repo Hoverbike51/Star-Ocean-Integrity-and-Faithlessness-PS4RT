@@ -50,13 +50,18 @@ int main(int argc,char** argv) {
           L"HUD layout saved for the next launch.",L"Change leader during exploration",L"This patch is unavailable for the prepared game version.",
           L"After changing leader, move clear of a zone entrance before using it. Story transitions remain unchanged.",
           L"Exploration leader",L"Exploration leader unavailable in the current scene.",
-          L"During exploration, use D-pad left/right or O/P to change leader. Your choice is saved and restored after loading or battle. Menu choices apply after Resume.",
+          L"Your exploration choice is saved. The game returns control to Fidel at area transitions to prevent issues.\nYou can choose a different leader again after the transition. Menu choices apply after Resume.",
           L"Resume to apply the selected exploration leader.",L"Leader changed.",
           L"Leader change refused. See Logs and diagnostics.",
           L"Camera follow",L"Light damping",L"Damped follow",
         L"Adjusts positional follow damping immediately. Rotation controls and native collisions are unchanged. Original restores the game setting."}) {
         const auto* localized=ps4rt_localize(languages[language],text);
         assert(localized && *localized);
+        if(!std::wcscmp(text,L"Your exploration choice is saved. The game returns control to Fidel at area transitions to prevent issues.\nYou can choose a different leader again after the transition. Menu choices apply after Resume.")) {
+            const auto* line=std::wcschr(localized,L'\n');
+            assert(line && line!=localized && line[1] && !std::wcschr(line+1,L'\n'));
+            if(!language)assert(!std::wcsncmp(line+1,L"You can choose",14));
+        }
         if(language) assert(std::wcscmp(localized,text));
     }
     for(const auto& d:So5Cheats::Definitions) {

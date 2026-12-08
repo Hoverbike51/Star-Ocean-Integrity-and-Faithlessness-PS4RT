@@ -409,6 +409,7 @@ void WriteReports(const std::vector<Frame>& captured) {
          << "  \"runtime_revision\": \"diagnostics-" << PS4RT_VERSION_STRING << "\",\n"
          << "  \"version\": \"" << JsonEscape(version ? version : "unknown") << "\",\n"
          << "  \"gpu\": \"" << JsonEscape(gpu_name) << "\",\n"
+         << "  \"thread_affinity_mode\": \"" << so5_diag_thread_affinity_name() << "\",\n"
          << "  \"upscaler\": \"" << Ps4RtSettings::UpscalerName(settings.upscaler.load()) << "\",\n"
          << "  \"output_resolution\": \"" << Ps4RtSettings::OutputWidths[output] << 'x'
          << Ps4RtSettings::OutputHeights[output] << "\",\n"

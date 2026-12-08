@@ -8,7 +8,7 @@ int operation_ui_test(const fs::path& output) {
     app.game_logo.reset(Image::FromFile((app.root / L"launcher/assets/star-ocean-logo.png").c_str()));
     app.page = Page::Home;
     So5Update::Release release;
-    release.version = *So5Update::Version::Parse("1.1.4"); // Illustrative offer, not a network result.
+    release.version = *So5Update::Version::Parse("1.1.5"); // Illustrative offer, not a network result.
     app.update_release = release;
     LARGE_INTEGER frequency; QueryPerformanceFrequency(&frequency);
     std::ofstream report(output / L"operations.json");
@@ -38,11 +38,12 @@ int operation_ui_test(const fs::path& output) {
             { Graphics g(&canvas); render_launcher(g,size.first,size.second); }
             passed &= app.popup_hit == HitNone && app.popup_values.empty();
             app.modal_visible = false;
-            for (int state = 0; state < 8; ++state) {
+            for (int state = 0; state < 23; ++state) {
                 app.modal_visible = true; app.modal_style = state == 4 ? ModalStyle::UpdateSuccess : state >= 5 ? ModalStyle::Pkg : ModalStyle::Update;
                 app.modal_title = update_dialog_title(); app.modal_primary = loc(L"Terminé",L"Done");
                 app.modal_secondary.clear(); app.modal_tertiary.clear(); app.modal_body = loc(L"Mise à jour installée avec succès.",L"Update installed successfully.");
                 app.modal_action = ModalAction::None; app.extraction_active = false; app.update_cancel = false;
+                app.game_running=false; app.busy=false;
                 if (state == 0) {
                     app.update_release->experimental = size.first == 1080;
                     app.modal_action = ModalAction::UpdateOffer;
@@ -63,7 +64,43 @@ int operation_ui_test(const fs::path& output) {
                     app.extraction_destination = L"D:\\Games\\STAR OCEAN 5\\Extracted game files\\CUSA03219";
                     app.extraction_size = 26600000000ULL; app.extraction_done = 12300000000ULL; app.extraction_total = 26600000000ULL;
                     if (state == 5) { app.modal_secondary = loc(L"Annuler",L"Cancel"); app.modal_tertiary = loc(L"Changer le dossier",L"Change folder"); }
-                } else app.modal_body = loc(L"Impossible de démarrer la capture des diagnostics.",L"Could not start the diagnostics capture.");
+                } else if (state == 7) app.modal_body = loc(L"Impossible de démarrer la capture des diagnostics.",L"Could not start the diagnostics capture.");
+                else if (state <= 17) {
+                    app.modal_visible=false;
+                    if (state == 8 || state == 9 || state == 11) {
+                        app.game_running=state==9; app.busy=state==9 || state==11; confirm_close();
+                    } else if (state == 10) show_modal(loc(L"Le jeu est en cours",L"Game is running"),
+                        loc(L"Le jeu ne s’est pas encore arrêté. Un arrêt forcé peut perdre la progression non sauvegardée.",L"The game has not stopped yet. Force closing may lose unsaved progress."),
+                        loc(L"Forcer l’arrêt et fermer",L"Force stop and close"),loc(L"Annuler",L"Cancel"),ModalAction::ForceCloseGame);
+                    else if (state == 12) clear_cache();
+                    else if (state == 13) show_modal(loc(L"Reconstruction incompatible",L"Incompatible upscaler"),
+                        loc(L"FSR 4 n’est pas compatible avec les fonctions Vulkan du GPU sélectionné.",L"FSR 4 is incompatible with the selected GPU's Vulkan capabilities."),L"OK");
+                    else if (state == 14) show_modal(loc(L"Forcer FSR 3.1 ?",L"Force FSR 3.1?"),
+                        loc(L"Ce GPU est sous le seuil recommandé ou n’a pas été reconnu. Forcer FSR 3.1 peut provoquer des chutes de performances et de l’instabilité. Voulez-vous continuer ?",L"This GPU is below the recommended threshold or unrecognized. Forcing FSR 3.1 may cause performance drops and instability. Do you want to continue?"),
+                        loc(L"Activer quand même",L"Enable anyway"),loc(L"Annuler",L"Cancel"),ModalAction::ForceFsr3);
+                    else if (state == 15) show_modal(ps4rt_localize(app.launcher_language,L"HUD layout"),
+                        ps4rt_localize(app.launcher_language,L"Could not open the HUD presets folder."),L"OK");
+                    else {
+                        app.game_identity=state==16?GameIdentity::Rejected:GameIdentity::Untested;
+                        app.detected_title_id=state==16?L"CUSA00000":L"CUSA03246";
+                        show_game_identity_notice();
+                        app.game_identity=GameIdentity::None;
+                    }
+                    passed &= app.modal_style==ModalStyle::Essential;
+                    if (!app.modal_secondary.empty()) {
+                        passed &= modal_keyboard_action(true)==HitModalSecondary;
+                        passed &= modal_keyboard_action(false)==HitModalSecondary;
+                    }
+                } else if (state == 18) show_update_check();
+                else if (state == 19) show_update_modal(std::wstring(loc(L"Version installée : ",L"Installed version: "))+kVersion+L"\n\n"+
+                    loc(L"Aucune version Windows plus récente n’est disponible.",L"No newer Windows release is available."),L"OK");
+                else if (state == 20) show_update_modal(update_error(So5Update::Code::Network),L"OK");
+                else if (state == 21) show_update_modal(update_error(So5Update::Code::Development),loc(L"Ouvrir GitHub",L"Open GitHub"),loc(L"Non",L"No"),ModalAction::UpdateLink);
+                else {
+                    const auto long_label=std::wstring(loc(L"Forcer l’arrêt et fermer",L"Force stop and close"))+L" · "+loc(L"Fermer le lanceur",L"Close launcher");
+                    show_modal(loc(L"Le jeu est en cours",L"Game is running"),loc(L"Vos paramètres seront conservés.",L"Your settings will be kept."),
+                        long_label,long_label,ModalAction::None,long_label);
+                }
                 app.hover = HitNone;
                 { Graphics g(&canvas); render_launcher(g, size.first, size.second); }
                 RECT hover{};
@@ -74,7 +111,21 @@ int operation_ui_test(const fs::path& output) {
                     tertiary |= id == HitModalTertiary;
                 }
                 passed &= primary == (state != 3);
-                if (state == 5) passed &= tertiary;
+                if (state == 5 || state == 9) passed &= tertiary;
+                for (const auto& [id,a] : app.hits) if (id!=HitModalBackdrop) {
+                    passed &= a.left>=app.modal_bounds.left && a.top>=app.modal_bounds.top && a.right<=app.modal_bounds.right && a.bottom<=app.modal_bounds.bottom;
+                    for (const auto& [other,b] : app.hits) if (other!=id && other!=HitModalBackdrop) {
+                        RECT overlap{}; passed &= !IntersectRect(&overlap,&a,&b);
+                    }
+                }
+                if (state == 22) {
+                    RECT secondary{},tertiary{};
+                    for (const auto& [id,a] : app.hits) {
+                        if(id==HitModalSecondary)secondary=a;
+                        if(id==HitModalTertiary)tertiary=a;
+                    }
+                    passed &= secondary.bottom<=tertiary.top && tertiary.bottom<=hover.top;
+                }
                 passed &= app.modal_bounds.left >= 0 && app.modal_bounds.top >= 0 && app.modal_bounds.right <= size.first && app.modal_bounds.bottom <= size.second;
                 std::vector<double> partial, hover_times;
                 for (int frame = 0; frame < 32; ++frame) {
@@ -100,7 +151,7 @@ int operation_ui_test(const fs::path& output) {
                 // Progress and hover clips must reconstruct the same pixels as a full
                 // repaint. Indeterminate animations intentionally depend on real time.
                 bool case_pixels = true;
-                if (state != 2 && state != 3) {
+                if (state != 2 && state != 3 && state != 18) {
                     app.extraction_started = GetTickCount64() - 65000;
                     { Graphics g(&canvas); Region region; region.MakeEmpty();
                       if (app.modal_progress_bounds.right > app.modal_progress_bounds.left) {
@@ -135,6 +186,18 @@ int operation_ui_test(const fs::path& output) {
                 if (size.first == 1580 && (language == 0 || language == 1 || language == 6 || language == 11))
                     canvas.Save((output/(L"operation-"+std::to_wstring(language)+L"-"+std::to_wstring(state)+L".png")).c_str(),&png,nullptr);
             }
+            app.modal_visible=false; app.update_interactive=true; app.update_running=true;
+            app.update_check_dismissed=false; app.update_transfer=false; app.update_cancel=false;
+            check_for_updates(true); // Promote a synthetic background check; no network thread is started.
+            passed &= app.modal_visible && app.modal_action==ModalAction::UpdateCheck;
+            activate(HitModalPrimary);
+            passed &= app.update_cancel && app.update_check_dismissed && !app.modal_visible;
+            passed &= !finish_update_check() && !app.update_interactive && !app.update_notice;
+            app.update_running=false; app.update_cancel=false; app.update_interactive=true;
+            show_update_check(); passed &= finish_update_check() && !app.modal_visible;
+            show_modal(L"Fixture",L"Other active dialog",L"OK");
+            passed &= finish_update_check() && app.modal_visible && app.modal_title==L"Fixture";
+            app.modal_visible=false; app.game_running=false; app.busy=false;
         }
     }
     report << "\n],\"input_and_geometry_passed\":" << (passed?"true":"false")

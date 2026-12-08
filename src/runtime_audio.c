@@ -37,6 +37,7 @@ typedef struct {
     uint64_t next_deadline_ns; /* next return of sceAudioOutOutput */
     int64_t adjust_ns; int window_min, window_count; /* queue level control */
     uint64_t last_output_us;
+    size_t recovery_resets, recovery_failures;
     pthread_mutex_t lock;
 
 
@@ -189,8 +190,18 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             else { int16_t v; memcpy(&v,(const char *)data+from*2,2); v=(int16_t)((float)v*gain); memcpy(converted+to*2,&v,2); }
         }
         if (p->downmix) bytes=downmix_stereo(converted,(size_t)p->frames,p->is_float);
-        
-        
+        /* Recover each port, including unpaced ports in sceAudioOutOutputs.
+           Discard pre-pause PCM and its old drift estimate only after a long
+           interruption. Ordinary device quanta and short frame stalls retain
+           the existing queue/cadence behaviour. No device is reopened here. */
+        const uint64_t output_now=now_ns(), last_ns=p->last_output_us*1000u;
+        const uint64_t recovery_gap=8*period>250000000u ? 8*period : 250000000u;
+        if (p->last_output_us && output_now>last_ns && output_now-last_ns>recovery_gap) {
+            if (!p->stream || SDL_ClearAudioStream(p->stream)) ++p->recovery_resets;
+            else ++p->recovery_failures;
+            p->window_count=0; p->window_min=0; p->adjust_ns=0;
+            p->next_deadline_ns=output_now;
+        }
         if (pace) {
             uint64_t now=now_ns();
             if (!p->next_deadline_ns || now>p->next_deadline_ns+8*period) p->next_deadline_ns=now; /* start or stall: restart cadence */
@@ -279,4 +290,9 @@ static const RuntimeExport exports[]={
     {"sceAudioOutGetLastOutputTime",audio_last_time},
 };
 uintptr_t runtime_audio_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }
-void runtime_audio_report(void) { printf("Runtime: audio ports opened=%zu, buffers output=%zu\n",ports_opened,buffers_out); }
+void runtime_audio_report(void) {
+    size_t resets=0, failures=0;
+    for (int i=0;i<PORTS;++i) { resets+=ports[i].recovery_resets; failures+=ports[i].recovery_failures; }
+    printf("Runtime: audio ports opened=%zu, buffers output=%zu, interruption resets=%zu, reset failures=%zu\n",
+           ports_opened,buffers_out,resets,failures);
+}

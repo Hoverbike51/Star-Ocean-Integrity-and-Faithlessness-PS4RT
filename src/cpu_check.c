@@ -2,10 +2,18 @@
 #include <cpuid.h>
 #include <stdio.h>
 
+enum { CPU_XSAVE = 1u << 26, CPU_OSXSAVE = 1u << 27, CPU_AVX = 1u << 28 };
+enum { XCR0_AVX_STATE = (1u << 1) | (1u << 2) }; /* XMM plus YMM state. */
+
 CpuFeatureWords cpu_feature_words(void) {
-    CpuFeatureWords words = {0, 0, 0};
+    CpuFeatureWords words = {0};
     unsigned a = 0, b = 0, c = 0, d = 0;
     if (__get_cpuid(1, &a, &b, &c, &d)) words.leaf1_ecx = c;
+    if ((words.leaf1_ecx & (CPU_XSAVE | CPU_OSXSAVE)) == (CPU_XSAVE | CPU_OSXSAVE)) {
+        /* XGETBV is legal only when the OS enabled XSAVE. This adds no AVX
+         * compiler requirement to the host preflight itself. */
+        __asm__ volatile ("xgetbv" : "=a"(words.xcr0_low), "=d"(d) : "c"(0));
+    }
     if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) words.leaf7_ebx = b;
     if (__get_cpuid(0x80000001, &a, &b, &c, &d)) words.ext1_ecx = c;
     (void)a; (void)d;
@@ -18,7 +26,7 @@ CpuFeatureWords cpu_feature_words(void) {
 enum { LEAF1, LEAF7, EXT1 };
 typedef struct { const char *name; int word; uint32_t bit; unsigned set; } CpuSet;
 static const CpuSet fatal_sets[] = {
-    {"SSE4.2", LEAF1, 1u << 20, 0}, {"POPCNT", LEAF1, 1u << 23, 0}, {"AVX", LEAF1, 1u << 28, 0},
+    {"SSE4.2", LEAF1, 1u << 20, 0}, {"POPCNT", LEAF1, 1u << 23, 0}, {"AVX", LEAF1, CPU_AVX, 0},
 };
 static const CpuSet rewritable_sets[] = {
     {"MOVBE", LEAF1, 1u << 22, CPU_SET_MOVBE}, {"F16C", LEAF1, 1u << 29, CPU_SET_F16C},
@@ -47,6 +55,10 @@ static int missing_sets(CpuFeatureWords words, const CpuSet *sets, size_t count,
 }
 
 int cpu_missing_fatal(CpuFeatureWords words, char *out, size_t size) {
+    /* The CPUID hardware AVX flag alone does not mean AVX can execute. */
+    if ((words.leaf1_ecx & (CPU_XSAVE | CPU_OSXSAVE)) != (CPU_XSAVE | CPU_OSXSAVE) ||
+        (words.xcr0_low & XCR0_AVX_STATE) != XCR0_AVX_STATE)
+        words.leaf1_ecx &= ~CPU_AVX;
     unsigned mask;
     return missing_sets(words, fatal_sets, sizeof fatal_sets / sizeof *fatal_sets, out, size, &mask);
 }

@@ -59,7 +59,7 @@ CameraMotion::CameraMotion(const Instance& instance_, Scheduler& scheduler_,
     const char* upscaler = std::getenv("PS4RT_UPSCALER");
     // The upscaler can be switched on from the menu at any time: the camera is always tracked
     // unless PS4RT_UPSCALER=none.
-    for_upscaler = Ps4RtUltrawide::Enabled() || !(upscaler && std::strcmp(upscaler, "none") == 0);
+    for_upscaler = Ps4RtUltrawide::live_available || Ps4RtUltrawide::Enabled() || !(upscaler && std::strcmp(upscaler, "none") == 0);
     const auto device = instance.GetDevice();
     if (for_upscaler) {
         const std::array<vk::DescriptorSetLayoutBinding, 3> motion_bindings = {{
@@ -204,6 +204,8 @@ void CameraMotion::OnPs4RtConstants(const float* data, u64 bytes) {
     candidate.inv_view = camera.inverse_view;
     candidate.proj = camera.projection;
     frame_aspect = std::abs(candidate.proj[1]/candidate.proj[0]);
+    spatial_projection.Observe(frame_aspect);
+    if(Ps4RtUltrawide::live_available) Ps4RtUltrawide::ConfirmLiveProjection(frame_aspect);
     if(Ps4RtUltrawide::Enabled()) {
         static int reported=-1;
         const bool matches=Ps4RtUltrawide::CameraMatches(candidate.proj[0],candidate.proj[1],Ps4RtUltrawide::session_output);
@@ -278,6 +280,7 @@ void CameraMotion::OnDisplayPass(VideoCore::ImageId frame) {
     if (!frame_has_camera) InvalidateHistory();
     frame_has_camera = false;
     pass_camera.EndFrame();
+    spatial_projection.Reset();
     depth_id = {};
 }
 

@@ -2,6 +2,9 @@
 #include "ps4rt_camera_probe.h"
 #include "ps4rt_camera_probe_profile.h"
 #include "ps4rt_hud_hook.h"
+#include "ps4rt_settings.h"
+#include "ps4rt_graphics.h"
+#include "ps4rt_ultrawide.h"
 #include "common/types.h"
 #include <algorithm>
 #include <atomic>
@@ -271,6 +274,91 @@ void Initialize(std::span<unsigned char> image,std::string_view serial,std::stri
     } catch (const std::exception& error) {
         std::printf("Camera probe: initialization refused (%s)\n",error.what());
     }
+}
+
+namespace {
+using CameraProjectionFn=void(PS4_SYSV_ABI *)(void*);
+CameraProjectionFn native_projection{};
+Ps4RtHud::HookSet<1> projection_hook;
+constexpr std::size_t RebuildProjection=0xda4c0;
+constexpr std::array<unsigned char,24> ProjectionEntry{
+    0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,
+    0x53,0x48,0x83,0xec,0x78,0x4c,0x8b,0x35,0xc8,0x66,0x93,0x00};
+constexpr std::array<unsigned char,10> ProjectionAspectRead{0xc4,0x41,0x7a,0x10,0xa4,0x24,0xb0,0x0e,0x00,0x00};
+constexpr std::array<unsigned char,8> NativeAspectWrite{0xc5,0xfa,0x11,0x93,0xb0,0x0e,0x00,0x00};
+std::atomic_flag projection_busy=ATOMIC_FLAG_INIT;
+int launch_projection=-1, last_write=-1;
+std::uintptr_t last_camera{};
+bool CameraFieldsWritable(std::uintptr_t object) {
+    constexpr std::size_t extent=0xeb4;
+    MEMORY_BASIC_INFORMATION region{};
+    if(object>UINTPTR_MAX-extent ||
+       !VirtualQuery(reinterpret_cast<const void*>(object),&region,sizeof region) ||
+       region.State!=MEM_COMMIT ||
+       (region.Protect&(PAGE_GUARD|PAGE_NOACCESS)) ||
+       (region.Protect&0xff)!=PAGE_READWRITE) return false;
+    const auto start=reinterpret_cast<std::uintptr_t>(region.BaseAddress);
+    return start<=object && object-start<=region.RegionSize &&
+        extent<=region.RegionSize-(object-start);
+}
+void RequestLiveProjection(std::uintptr_t object) {
+    using namespace Ps4RtUltrawide;
+    const auto& s=Ps4RtSettings::Get();
+    const int output=s.output_res.load();
+    const bool live=s.display_mode==Ps4RtGraphics::Windowed && s.output_aspect==Ps4RtOutput::All &&
+        s.native_scene && output>=0 && output<Ps4RtOutput::Count &&
+        (s.display_window_modes.load()&(1ull<<output)) &&
+        LiveSupports(output);
+    if(!live && last_write<0) return;
+    std::uintptr_t renderer{},system{},camera{},table{};
+    if(!Read(base,RendererGlobal,renderer) || !Read(renderer,0xb8,system) ||
+       !Read(system,8,camera) || camera!=object || !Read(camera,0,table) ||
+       table<base || table-base>=loaded_image.size()) return;
+    if(camera!=last_camera) {last_camera=camera;last_write=-1;}
+    float aspect{};
+    if(!Read(camera,0xeb0,aspect) || !std::isfinite(aspect)) return;
+    // A replacement active scene camera can start with the game's stock ratio
+    // during a zone/scene transition, even if the session started adjusted.
+    if(!IsLiveCameraBaseline(aspect,launch_projection,last_write)) return;
+    const auto target=live?output:launch_projection;
+    if(target<0) return;
+    if(std::abs(aspect-Ratio(target))>.0005f) {
+        if(!CameraFieldsWritable(camera)) return;
+        const float requested=Ratio(target);
+        // Same aspect field and dirty bit the original engine sets. The
+        // engine recalculates its own matrices/frustum immediately below.
+        std::memcpy(reinterpret_cast<void*>(camera+0xeb0),&requested,sizeof requested);
+        *reinterpret_cast<unsigned char*>(camera+0xe93)|=2;
+        std::printf("Live projection: native camera %.6f -> %.6f\n",double(aspect),double(requested));
+        last_write=target;
+    }
+    live_request=target;
+}
+void PS4_SYSV_ABI RecomputeProjection(void* camera) {
+    if(!projection_busy.test_and_set(std::memory_order_acquire)) {
+        RequestLiveProjection(reinterpret_cast<std::uintptr_t>(camera));
+        native_projection(camera);
+        projection_busy.clear(std::memory_order_release);
+        return;
+    }
+    native_projection(camera);
+}
+}
+void InitializeLiveProjection(std::span<unsigned char> image,std::string_view serial,
+                              std::string_view version,int startup) {
+    const auto* live_override=std::getenv("SO5_LIVE_PROJECTION_QA");
+    if((live_override && !std::strcmp(live_override,"0")) || startup<0 ||
+       !ProfileMatches(image,serial,version) || !Signature(image,RebuildProjection,ProjectionEntry) ||
+       !Signature(image,0xda7a0,ProjectionAspectRead) || !Signature(image,0xdbb01,NativeAspectWrite))
+        return;
+    base=reinterpret_cast<std::uintptr_t>(image.data());
+    loaded_image=image;
+    if(!projection_hook.Install({image.data()+RebuildProjection},{reinterpret_cast<const void*>(&RecomputeProjection)}))
+        return;
+    native_projection=reinterpret_cast<CameraProjectionFn>(projection_hook.Original(0));
+    launch_projection=startup;
+    Ps4RtUltrawide::live_available=true;
+    std::puts("Live projection: guarded native camera recomputation enabled.");
 }
 
 void Report() {

@@ -118,10 +118,25 @@ static HANDLE native_thread_handle(GuestThread *t) {
     return t && t->host ? (HANDLE)pthread_gethandle(t->host) : NULL;
 }
 
+/* Select once per runtime process. Keep guest masks and native priorities in both modes. */
+static INIT_ONCE affinity_policy_once=INIT_ONCE_STATIC_INIT;
+static BOOL windows_thread_placement;
+static BOOL CALLBACK initialize_affinity_policy(PINIT_ONCE once,PVOID parameter,PVOID *context) {
+    (void)once; (void)parameter; (void)context;
+    wchar_t value[8]={0};
+    windows_thread_placement=GetEnvironmentVariableW(L"SO5_THREAD_AFFINITY",value,8)==7 &&
+        wcscmp(value,L"windows")==0;
+    so5_diag_set_thread_affinity(windows_thread_placement ? SO5_AFFINITY_WINDOWS : SO5_AFFINITY_STANDARD);
+    printf("Runtime: thread affinity mode: %s; priority mapping unchanged\n",so5_diag_thread_affinity_name());
+    return TRUE;
+}
+
 static void apply_native_scheduling(GuestThread *t) {
     HANDLE thread=native_thread_handle(t);
     if (!thread) return;
     SetThreadPriority(thread,native_priority(t->attr.prio));
+    InitOnceExecuteOnce(&affinity_policy_once,initialize_affinity_policy,NULL,NULL);
+    if (windows_thread_placement) return;
     DWORD_PTR mask=native_affinity(t->attr.affinity);
     if (mask) SetThreadAffinityMask(thread,mask);
 }

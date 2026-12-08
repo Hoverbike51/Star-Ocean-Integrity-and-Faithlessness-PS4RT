@@ -1,6 +1,7 @@
 #include "../../src/runtime_cheats.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ps4rt_overlay.h"
+#include "ps4rt_portal_fade.h"
 #include "ps4rt_version.h"
 
 #include <algorithm>
@@ -87,7 +88,12 @@ std::atomic<bool> choice_active{false};
 std::string choice_title;
 std::vector<std::string> choice_items;
 int choice_index = 0;
-std::atomic<int> choice_result{-1}; // -1 open, -2 cancelled, else the chosen index
+std::atomic<int> choice_result{-1};
+std::atomic<bool> choice_fade_waiting{false};
+std::uint64_t choice_fade_ticket = 0, choice_fade_started = 0;
+std::uint64_t choice_fade_sequence = 0;
+int choice_after_fade = -1;
+ // -1 open, -2 cancelled, else the chosen index
 // Save pictures: decoded by BeginChoice, made textures on the present thread (null = none).
 // Closed lists' textures wait in choice_retired until the backend has destroyed them.
 std::vector<Ps4RtPng::Image> choice_pictures;
@@ -358,20 +364,25 @@ void GameTab() {
 void CompactGraphics() {
     auto& s = Ps4RtSettings::Get();
     if (BeginRows("##scene_image")) {
-        const auto modes=Ps4RtUltrawide::SessionModes(s.display_mode==Ps4RtGraphics::Windowed?s.display_window_modes.load():s.display_fullscreen_modes.load());
+        const bool windowed=s.display_mode==Ps4RtGraphics::Windowed;
+    const auto monitor_modes=windowed?s.display_window_modes.load():s.display_fullscreen_modes.load();
         const char* aspects[Ps4RtOutput::AspectCount]{}; int aspect_values[Ps4RtOutput::AspectCount]{},aspect_count=0;
-        for(int aspect=0;aspect<Ps4RtOutput::AspectCount;++aspect) if(Ps4RtOutput::Filter(modes,aspect)) {
+        for(int aspect=0;aspect<Ps4RtOutput::AspectCount;++aspect) if(Ps4RtUltrawide::OutputModes(monitor_modes,windowed,aspect)) {
             aspects[aspect_count]=Ps4RtOutput::AspectNames[aspect]; aspect_values[aspect_count++]=aspect;
         }
         if(aspect_count) ChoiceRow("Aspect ratio",s.output_aspect,aspects,aspect_values,aspect_count,
             "Filters output sizes on the current monitor. The scene and HUD retain 16:9 proportions.");
-        if(!Ps4RtOutput::Filter(modes,s.output_aspect)) s.output_aspect=Ps4RtOutput::All;
-        const int selected=Ps4RtOutput::Select(s.output_res,modes,s.output_aspect);
+        auto modes=Ps4RtUltrawide::OutputModes(monitor_modes,windowed,s.output_aspect);
+    if(!modes) {
+        s.output_aspect=Ps4RtOutput::All;
+        modes=Ps4RtUltrawide::OutputModes(monitor_modes,windowed,Ps4RtOutput::All);
+    }
+        const int selected=Ps4RtOutput::Select(s.output_res,modes);
         if(selected>=0 && selected!=s.output_res) { s.output_res=selected; dirty=true; }
         const char* outputs[Ps4RtOutput::Count]{};
         int output_values[Ps4RtOutput::Count]{}, output_count=0;
         for(int candidate:Ps4RtOutput::Order) {
-            if(!(Ps4RtOutput::Filter(modes,s.output_aspect)&(1ull<<candidate))) continue;
+            if(!(modes&(1ull<<candidate))) continue;
             outputs[output_count]=Ps4RtOutput::Names[candidate]; output_values[output_count++]=candidate;
         }
         Row("Output resolution");
@@ -380,7 +391,7 @@ void CompactGraphics() {
             focus_graphics = false;
         }
         if(output_count) Choice("##value",s.output_res,outputs,output_values,output_count);
-        if(!Ps4RtOutput::TemporalAllowed(s.output_res) && s.upscaler!=Ps4RtSettings::UpscalerOff)
+        if(!Ps4RtUltrawide::TemporalAllowed(s.output_res) && s.upscaler!=Ps4RtSettings::UpscalerOff)
             Ps4RtSettings::SetSceneUpscaler(Ps4RtSettings::UpscalerOff,false);
         Help(Ps4RtGraphics::StretchWindow(s.display_mode,s.window_stretch)
                  ? "Output stretched to the window. The game still renders internally at 1080p."
@@ -395,7 +406,7 @@ void CompactGraphics() {
         // Commit the provider together with its required motion/jitter settings.
         std::atomic<int> provider{s.upscaler.load()};
         ChoiceRow("Upscaling / anti-aliasing", provider, providers, provider_values,
-                  !Ps4RtOutput::TemporalAllowed(s.output_res) ? 1 : s.fsr4_supported ? 3 : 2,
+                  !Ps4RtUltrawide::TemporalAllowed(s.output_res) ? 1 : s.fsr4_supported ? 3 : 2,
                   "FSR reconstructs the 1080p scene before the HUD. Off uses the original image with ordinary display scaling.");
         if (provider != s.upscaler)
             Ps4RtSettings::SetSceneUpscaler(provider, false);
@@ -1219,7 +1230,34 @@ void UpdateChoiceTextures() {
 
 // The save list takes the keys and buttons that move and confirm; the rest stays with the game
 // (held neutral by CapturesInput).
+bool ArmLoadChoiceFade(int index) {
+    using namespace Ps4RtPortalFade;
+    const auto now = ClockMs();
+    if (choice_title != "Load game" || !Ps4RtUltrawide::live_available ||
+        !Ps4RtUltrawide::Enabled() || !(Ps4RtUltrawide::Ratio(Ps4RtUltrawide::session_output.load())>1.8f) ||
+        !FreshPreview(now, preview_heartbeat_ms.load(std::memory_order_acquire))) {
+        return false;
+    }
+    // Keep these IDs distinct from the map-transition requests.
+    const auto ticket = LoadChoiceTicketBit | ++choice_fade_sequence;
+    std::uint64_t empty = 0;
+    if (!requested.compare_exchange_strong(empty, ticket, std::memory_order_acq_rel)) return false;
+    choice_fade_ticket = ticket;
+    choice_fade_started = now;
+    choice_after_fade = index;
+    choice_fade_waiting.store(true, std::memory_order_release);
+    return true;
+}
+
+void ClearLoadChoiceFade() {
+    auto own_ticket = choice_fade_ticket;
+    if (own_ticket) Ps4RtPortalFade::requested.compare_exchange_strong(
+        own_ticket, 0, std::memory_order_acq_rel);
+    choice_fade_ticket = 0;
+    choice_fade_waiting.store(false, std::memory_order_release);
+}
 bool HandleChoiceEvent(const SDL_Event& event) {
+    if (choice_fade_waiting.load(std::memory_order_acquire)) return true;
     int move = 0, finish = 0; // finish: 1 accept, 2 cancel
     if (event.type == SDL_EVENT_KEY_DOWN) {
         const SDL_Keycode key = event.key.key;
@@ -1239,6 +1277,8 @@ bool HandleChoiceEvent(const SDL_Event& event) {
         choice_index = (choice_index + move + count) % count;
     }
     if (finish) {
+        // Keep the list visible until the renderer has presented black.
+        if (finish == 1 && count && ArmLoadChoiceFade(choice_index)) return true;
         choice_result = finish == 1 && count ? choice_index : -2;
         choice_active = false;
         RetireChoiceTextures();
@@ -1444,13 +1484,14 @@ bool Visible() {
 }
 
 bool CapturesInput() {
-    return menu_open || text_entry_active || choice_active;
+    return menu_open || text_entry_active || choice_active || choice_fade_waiting;
 }
 
 void BeginChoice(const std::string& title, const std::vector<std::string>& items,
                  std::vector<Ps4RtPng::Image> pictures, int focus) {
     std::scoped_lock lock{imgui_mutex};
     RetireChoiceTextures();
+    ClearLoadChoiceFade();
     choice_pictures = std::move(pictures);
     choice_pictures.resize(items.size());
     choice_title = title;
@@ -1461,6 +1502,19 @@ void BeginChoice(const std::string& title, const std::vector<std::string>& items
 }
 
 int PollChoice() {
+    if (!choice_fade_waiting.load(std::memory_order_acquire)) return choice_result;
+    // The guest keeps polling its existing dialog, without sleeping or blocking
+    // the render thread. A presentation failure falls back to native behavior.
+    std::scoped_lock lock{imgui_mutex};
+    const auto ticket = choice_fade_ticket;
+    const auto ack = Ps4RtPortalFade::acknowledged.load(std::memory_order_acquire);
+    if (ticket && Ps4RtPortalFade::DecideLoadChoice(ticket,ack,
+            Ps4RtPortalFade::ClockMs()-choice_fade_started) == Ps4RtPortalFade::Release::Run) {
+        choice_result = choice_after_fade;
+        choice_active = false;
+        RetireChoiceTextures();
+        ClearLoadChoiceFade();
+    }
     return choice_result;
 }
 

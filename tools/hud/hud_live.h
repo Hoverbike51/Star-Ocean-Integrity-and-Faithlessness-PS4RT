@@ -37,7 +37,7 @@ void RemoveInstalledLayout(const std::filesystem::path& prepared);
 class LiveServer {
     struct Impl;std::unique_ptr<Impl> impl;
 public:
-    LiveServer(const std::filesystem::path& prepared,LiveState&,const Preset&,std::function<std::string()> health={});
+    LiveServer(const std::filesystem::path& prepared,LiveState&,const Preset&,std::function<std::string()> health={},std::function<Aspect()> current_aspect={});
     ~LiveServer();
     LiveServer(const LiveServer&)=delete;
 };

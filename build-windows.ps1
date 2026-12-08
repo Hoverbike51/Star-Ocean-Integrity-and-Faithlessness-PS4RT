@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$Test,
+    [switch]$NoExitDelay,
     [switch]$PlayerFolder = $true,
     [switch]$Package,
     [switch]$Dlss,
@@ -92,6 +93,11 @@ if ($PlayerFolder -or $Package) {
     $playerFolderPath = Join-Path $root "dist\ps4rt-star-ocean-5-windows-x64-v$version-latest"
     & (Join-Path $root 'packaging\windows\smoke-test.ps1') -Package $playerFolderPath -RequireDlss:(-not $NoDlss)
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+if (-not $NoExitDelay) {
+    Write-Host 'Build succeeded. Exiting in 5 seconds...'
+    Start-Sleep -Seconds 5
 }
 
 exit 0

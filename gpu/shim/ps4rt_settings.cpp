@@ -253,7 +253,7 @@ bool GraphicsNeedRestart() {
 void SetSceneUpscaler(int selected, bool object_motion) {
     auto& v = Get();
     // Scaled presets provide a real input no larger than the selected output.
-    if (v.native_scene && !Ps4RtOutput::TemporalAllowed(v.output_res)) selected = UpscalerOff;
+    if (v.native_scene && !Ps4RtUltrawide::TemporalAllowed(v.output_res)) selected = UpscalerOff;
     if (selected != UpscalerOff && selected != UpscalerFsr3 &&
         selected != UpscalerFsr4 && selected != UpscalerFsr411 && selected != UpscalerDlss && selected != UpscalerFsrSdk24) selected = UpscalerOff;
     if(selected==UpscalerFsr3 && v.fsr3_configured && !v.fsr3_available) selected=UpscalerOff;

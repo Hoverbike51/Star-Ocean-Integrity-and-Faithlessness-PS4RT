@@ -212,8 +212,8 @@ private:
     void DepthStencilCopy(bool is_depth, bool is_stencil);
     void EliminateFastClear();
 
-    void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
-    void UpdateViewportScissorState(const GraphicsPipeline* pipeline) const;
+    void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed, u32 width, u32 height) const;
+    void UpdateViewportScissorState(const GraphicsPipeline* pipeline, u32 width, u32 height) const;
     void UpdateDepthStencilState() const;
     /// ps4rt: the squaring pipeline of a scaled MIN/MAX blend when this draw can use it.
     vk::Pipeline SquarePass(const GraphicsPipeline& pipeline) const;

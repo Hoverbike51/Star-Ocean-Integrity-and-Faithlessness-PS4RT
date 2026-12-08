@@ -26,12 +26,14 @@ int main() {
     using namespace So5Shortcuts;
     wchar_t exe[] = L"C:\\A --play folder\\Star Ocean 5 Launcher.exe";
     wchar_t auto_play[] = L"--play", quick[] = L"--quick-play", other[] = L"--playground";
-    wchar_t* args[]{exe, other, auto_play, quick};
+    wchar_t compatibility[] = L"--performance-compatibility";
+    wchar_t* args[]{exe, other, auto_play, quick, compatibility};
     assert(Mode(0, nullptr) == LaunchMode::Interactive);
     assert(Mode(1, args) == LaunchMode::Interactive);
     assert(Mode(2, args) == LaunchMode::Interactive);
     assert(Mode(3, args) == LaunchMode::Autoplay);
     assert(Mode(4, args) == LaunchMode::QuickPlay);
+    assert(Mode(5, args) == LaunchMode::PerformanceCompatibility);
     assert(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
     GUID id{};assert(SUCCEEDED(CoCreateGuid(&id)));wchar_t token[40]{};assert(StringFromGUID2(id, token, 40));
     const auto fixture = fs::temp_directory_path() / (std::wstring(L"SO5 shortcuts é ") + token);
@@ -48,7 +50,11 @@ int main() {
         Verify(desktop / GameName, bootstrap, root, L"--quick-play", runtime);
     }
     assert(std::distance(fs::directory_iterator(desktop), fs::directory_iterator()) == 2);
+    assert(SUCCEEDED(CreatePerformance(desktop,root,launcher)));
+    Verify(desktop / PerformanceName,bootstrap,root,PerformanceArgument,bootstrap);
     fs::remove(bootstrap);
+    assert(SUCCEEDED(CreatePerformance(desktop,root,launcher)));
+    Verify(desktop / PerformanceName,launcher,root,PerformanceArgument,launcher);
     assert(SUCCEEDED(Create(desktop, root, launcher, runtime)));
     Verify(desktop / GameName, launcher, root, L"--quick-play", runtime);
     assert(FAILED(Create(fixture / L"missing directory", root, launcher, runtime)));

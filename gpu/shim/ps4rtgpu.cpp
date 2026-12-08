@@ -276,9 +276,16 @@ extern "C" int ps4rtgpu_init(const Ps4RtGpuConfig* config) {
     const bool wide=compatible_path && Ps4RtUltrawide::Patch({config->game_image,std::size_t(config->game_image_size)},
         config->serial?config->serial:"",config->app_version?config->app_version:"",output);
     Ps4RtUltrawide::session_output=wide?output:Ps4RtSettings::OutputDefault;
+    if(compatible_path && (wide || Ps4RtUltrawide::Matches(
+            {config->game_image,std::size_t(config->game_image_size)},
+            config->serial?config->serial:"",config->app_version?config->app_version:"")))
+        Ps4RtCameraProbe::InitializeLiveProjection(
+            {config->game_image,std::size_t(config->game_image_size)},
+            config->serial?config->serial:"",config->app_version?config->app_version:"",
+            Ps4RtUltrawide::session_output);
     Ps4RtPresentation::capture.Reset();
     Ps4RtPresentation::report_path.clear();
-    if(wide) {
+    if(wide || Ps4RtUltrawide::live_available) {
         const char* configuration=std::getenv("PS4RT_CONFIG");
         const auto path=configuration&&*configuration?
             std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(configuration))):
