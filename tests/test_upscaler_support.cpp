@@ -66,6 +66,13 @@ int main(int argc,char** argv) {
     assert((Ps4RtScene::Input(2,3840,2160)==Ps4RtScene::Size{2258,1270}));
     assert((Ps4RtScene::Input(3,3840,2160)==Ps4RtScene::Size{1920,1080}));
     assert((Ps4RtScene::Input(4,3840,2160)==Ps4RtScene::Size{1280,720}));
+    // Issue #3: test requested geometry at the reported output, not perceived quality.
+    // The unguarded 16:9 case receives the fitted 2560x1440 viewport from the caller.
+    assert((Ps4RtScene::RequestedInput(true,1,1080,3440,1440,true)==Ps4RtScene::Size{2294,960}));
+    assert((Ps4RtScene::RequestedInput(true,0,1080,3440,1440,true)==Ps4RtScene::Size{3440,1440}));
+    assert((Ps4RtScene::RequestedInput(true,-1,1080,3440,1440,true)==Ps4RtScene::Size{2580,1080}));
+    assert((Ps4RtScene::RequestedInput(true,1,1080,2560,1440,false)==Ps4RtScene::Size{1706,960}));
+    assert((Ps4RtScene::RequestedInput(false,1,1080,3440,1440,true)==Ps4RtScene::Size{2580,1080}));
     using Ps4RtUpscaler::Fsr4Requirements;
     Fsr4Requirements complete{true,true,true,true,true,true,true,true};
     assert(complete.Supported());

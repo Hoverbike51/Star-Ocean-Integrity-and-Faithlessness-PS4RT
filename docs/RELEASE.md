@@ -1,4 +1,4 @@
-# Star Ocean 5 for Windows - v1.1.3
+# Star Ocean 5 for Windows - v1.1.4
 
 **Windows 10/11 x64 player build**
 
@@ -8,6 +8,65 @@
 This Windows adaptation combines a native Cockpit launcher, C++ game preparation and a
 game-specific compatibility runtime. It requires your own supported PS4 game files;
 the original game's complete source code has not been reconstructed.
+
+## Changes in v1.1.4
+
+- In Windowed + All, change output resolution and 3D aspect from the Cockpit on the
+  verified game profile. Only resolutions supported by the selected monitor are
+  offered. Close the Cockpit to allow the game camera to apply its new projection.
+- Fix camera-dependent floor-tile doubling outside 16:9 without changing custom HUD
+  scaling. Verified in Fidel's house with FSR 4 v7 Native: 21:9 (2560 x 1080) on
+  the QA build and 32:9 (3200 x 900) on the runtime rebuilt from this branch.
+- Return eligible alternate leaders to Fidel at the verified Private Action entry,
+  before native party preparation. Locally tested with Miki; this is not a universal
+  validation of all Private Actions.
+- Mask the native 16:9 fallback with full-window black during supported transitions.
+  Tested in 21:9 and 32:9 on Stah–cliffs in both directions, the exit from Fidel's
+  house, and in-game save loading. The original transition projection is unchanged.
+- Issue #11 has an opt-in Performance Compatibility launcher shortcut; see the
+  packaged Windows README. It is not a second build or a new default.
+
+- Complete the **Essentiel** layout for close/stop confirmations, busy notices,
+  cache and compatibility warnings, HUD errors and startup failures.
+- Give **Check for updates** an activity bar and Cancel action. Reuse an active
+  background check; canceled checks cannot show a late offer or result.
+- Fit long translated actions, stack them when needed, and add an explicit close
+  button to selection panels while retaining background navigation blocking.
+- Retain all 12 launcher languages, update/PKG progress and the stable Technical overlay.
+- Expand isolated operation checks to **552 cases** and test the root startup popup.
+  Existing screenshots and the separate PDF guide layouts are preserved.
+
+- Reject leader changes during verified native scene tasks and discard queued choices
+  after map/party/context changes. Leave native control intact during transitions;
+  the saved preference is not automatically reapplied. Manual selection stays available
+  whenever the native scene allows it.
+- Improve the existing bounded Fidel follower repair when its target still refers to
+  the previous leader or a temporary script lock has ended.
+- Clear stale audio and drift estimates after a long interruption on every output port,
+  including grouped ports; retain normal cadence, short-stall and fast-forward behavior.
+
+> [!IMPORTANT]
+> The tests cover the routes and scenes listed here. Savepoint interactions, other
+> Private Actions, location-specific follower failures and hardware sleep recovery
+> are not certified fixed. This rendering fix does not cover unrelated pixelation,
+> bottom-edge artifacts or every reconstruction provider.
+> The standard launch and Crowbar protocol are unchanged.
+
+### In-game verification for the corrective changes
+
+Use a separate save slot and compare the same route with **Change leader** disabled
+and enabled. Record the game ID/version, selected leader and location for any failure.
+
+| Test | Expected result / evidence to keep |
+| --- | --- |
+| Cycle every available supported leader, including two consecutive non-Fidel leaders; walk through the location where Fidel previously stopped | Fidel rejoins and follows without teleporting. Script-controlled characters remain under native control. |
+| Enter/leave several areas and trigger a transition immediately after a leader choice | No saved choice is replayed. At area transitions, control returns to Fidel when the game resets the lead. |
+| Enter at least ten battles, including after switching leader | No repeated takeover during battle entry; manual battle control works; normal exploration resumes afterward. |
+| Use a savepoint as another leader; save into the test slot and reload | Saving requires Fidel. Switch back to Fidel before using the save point; leader switching does not change native save eligibility. |
+| Enter/leave a Private Action as Anne and another eligible leader; rejoin the party | Normal scripted departure/rejoining, movement and collisions. Return to Fidel for a failing sequence and retain diagnostics. |
+| Pause/resume with Crowbar; return from a 30-second interruption and then a real sleep/wake cycle | Audio resumes without repeating old queued sound; movement, clock and controller input resume normally. Record any lost device or persistent crackle. |
+| Switch x1/x2 speed and return to x1; test stereo and the usual audio output | Fast-forward remains silent and ordinary audio resumes. The runtime summary reports interruption resets and reset failures. |
+| Revisit a graphical failure in 16:9 and the affected ratio, with reconstruction off then the usual provider | Capture any persistent artifact with fresh diagnostics. The targeted floor pattern should not double or follow the camera. |
 
 ## Changes in v1.1.3
 
@@ -94,7 +153,7 @@ the original game's complete source code has not been reconstructed.
 - More robust update installation handoff and temporary file-lock handling.
 - Separate launcher/quick-play desktop shortcuts and timestamped console records.
 
-These changes are available in the source checkout. Build the 1.1.3 player package locally; this documentation update does not publish or replace any GitHub release asset.
+These changes are available in the source checkout. Build the 1.1.4 player package locally; this documentation update does not publish or replace any GitHub release asset.
 
 ## Highlights since v0.4.0
 
@@ -143,7 +202,7 @@ passcodes cannot be imported by the native extractor.
 ## Clean player folder
 
 The expected distribution folder is
-`ps4rt-star-ocean-5-windows-x64-v1.1.3-latest`.
+`ps4rt-star-ocean-5-windows-x64-v1.1.4-latest`.
 
 | Entry | Purpose |
 | --- | --- |
@@ -158,21 +217,21 @@ game data, personal settings, saves, caches or diagnostic captures. The optional
 probe is disabled by default; its session controls appear when enabled in Advanced.
 For source builds, **build-windows.cmd** creates the player folder under **dist**.
 
-Executable version resources follow **1.1.3 / 1.1.3.0**, with **HoverMods Vault** as the
+Executable version resources follow **1.1.4 / 1.1.4.0**, with **HoverMods Vault** as the
 application company. Third-party code, shader models and game artwork retain their own
 authors, licenses and notices. Preserve corresponding-source obligations when redistributing.
 
 ## Known limitations
 
-- Residual camera-dependent shader/texture patterns remain visible in some locations
-  at custom aspect ratios. They can persist with reconstruction off; a definitive fix
-  is not included in 1.1.3.
+- The 1.1.4 floor-projection fix targets the verified tile doubling. Separate
+  ultrawide pixelation and bottom-edge reports are not resolved by this change.
 
 - FSR 4 v07 can lose smoothing and display a bottom-edge line outdoors or after a zone
   transition. No validated fix is included. Disabling reconstruction avoids the reported
   line but reduces temporal smoothing.
-- The title-screen globe and brief 16:9 composition during some zone transitions are not
-  fully adapted to ultrawide. Subtitle layout control remains incomplete.
+- The title-screen globe and the underlying native 16:9 transition composition are
+  not fully adapted to ultrawide. The fade masks the tested cases; other routes are
+  not certified. Subtitle layout control remains incomplete.
 - Higher internal scene resolution does not replace original HUD textures. Some guest
   compute/post-processing stages can retain their original dimensions.
 - Camera damping does not lock camera height or completely eliminate terrain-induced
@@ -188,9 +247,10 @@ The ending-crash correction was validated in gameplay: credits and subsequent vi
 play without crashing. All 18 loader regression tests and the two targeted trophy/time
 checks passed before that gameplay validation.
 
-The source version is now **1.1.3**. Previous local gameplay testing accepted the
-full-output black fade in 1.1.2; residual shader/texture artifacts remain open.
-The 1.1.3 operation panels and Technical layout have separate native UI checks. Isolated compilation and regression checks do not
+The source version is now **1.1.4**. Previous local gameplay testing accepted the
+full-output black fade in 1.1.2. The targeted floor-projection fix was verified in
+21:9 gameplay on the QA build and in 32:9 on the rebuilt 1.1.4 runtime.
+The 1.1.4 launcher dialogs and retained Technical layout have separate native UI checks. Isolated compilation and regression checks do not
 replace the installed test build or generate a player ZIP. Build and validate the final player package
 before publishing it; broader hardware and rendering issues remain separate.
 

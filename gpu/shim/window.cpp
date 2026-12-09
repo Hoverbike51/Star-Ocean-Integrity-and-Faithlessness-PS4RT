@@ -39,21 +39,26 @@ void ApplyDisplayLimits(SDL_DisplayID display) {
     const auto target=Ps4RtDisplay::Inspect(monitor);
     auto& settings=Ps4RtSettings::Get();
     settings.display_max_width=target.width; settings.display_max_height=target.height;
-    settings.display_window_modes=Ps4RtUltrawide::SessionModes(target.window_modes);
-    settings.display_fullscreen_modes=Ps4RtUltrawide::SessionModes(target.fullscreen_modes);
-    auto modes=settings.display_mode==Ps4RtGraphics::Windowed?settings.display_window_modes.load():settings.display_fullscreen_modes.load();
-    if(!modes) {
-        settings.display_mode=Ps4RtGraphics::Windowed; modes=settings.display_window_modes;
+    settings.display_window_modes=target.window_modes;
+    settings.display_fullscreen_modes=target.fullscreen_modes;
+    bool windowed=settings.display_mode==Ps4RtGraphics::Windowed;
+    if(!windowed && !Ps4RtUltrawide::SessionModes(target.fullscreen_modes)) {
+        settings.display_mode=Ps4RtGraphics::Windowed; windowed=true;
         std::printf("Display: no supported fullscreen output for this projection; using windowed\n");
     }
-    if(!Ps4RtOutput::Filter(modes,settings.output_aspect)) settings.output_aspect=Ps4RtOutput::All;
+    const auto available=windowed?target.window_modes:target.fullscreen_modes;
+    auto modes=Ps4RtUltrawide::OutputModes(available,windowed,settings.output_aspect);
+    if(!modes) {
+        settings.output_aspect=Ps4RtOutput::All;
+        modes=Ps4RtUltrawide::OutputModes(available,windowed,Ps4RtOutput::All);
+    }
     const int requested=settings.output_res;
-    const int limited=Ps4RtOutput::Select(requested,modes,settings.output_aspect);
+    const int limited=Ps4RtOutput::Select(requested,modes);
     settings.output_res=limited>=0?limited:Ps4RtSettings::OutputDefault;
     if(requested!=settings.output_res)
         std::printf("Display: output limited to %s for monitor %dx%d\n",
             Ps4RtOutput::Arguments[settings.output_res],target.width,target.height);
-    if(!Ps4RtOutput::TemporalAllowed(settings.output_res) && settings.upscaler!=Ps4RtSettings::UpscalerOff)
+    if(!Ps4RtUltrawide::TemporalAllowed(settings.output_res) && settings.upscaler!=Ps4RtSettings::UpscalerOff)
         Ps4RtSettings::SetSceneUpscaler(Ps4RtSettings::UpscalerOff,false);
 }
 }

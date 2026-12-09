@@ -47,6 +47,46 @@ inline bool WideDisplayScene(bool frame_camera,float frame_aspect,float output_a
         std::abs(frame_aspect-output_aspect)<.025f;
 }
 
+// A verified non-16:9 scene copy owns its display route until the next
+// frame boundary. Unrelated offscreen targets do not retire that route.
+constexpr bool DisplayRouteForAttachment(bool redirect, std::uint64_t owner,
+                                         std::uint64_t attachment) {
+    return redirect && (!owner || owner == attachment);
+}
+// Presentation fallback: fail closed on the first transition frame, then fade back in
+// only after consecutive fully composed frames at the verified output aspect.
+struct TransitionBlackFade {
+    static constexpr unsigned Steps=8;
+    static constexpr unsigned StableFrames=4;
+    // Some loads lose only the final scene target for a few flips before
+    // losing projection too. It is still the same outgoing scene.
+    static constexpr std::uint64_t RecentStableFrames=8;
+    static constexpr std::uint64_t MaxFrames=360;
+    std::uint64_t start=0;
+    unsigned light=Steps,stable=0;
+    constexpr void Advance(bool enabled,bool wide_scene,std::uint64_t frame) {
+        if (!enabled || (start && frame-start>=MaxFrames)) {
+            *this={};return;
+        }
+        if (!start) return;
+        if (!wide_scene) {
+            light=0;stable=0;return;
+        }
+        if (stable<StableFrames) ++stable;
+        if (stable==StableFrames && ++light>=Steps) *this={};
+    }
+    constexpr bool Begin(bool verified_gap,bool same_extent,std::uint64_t frame,
+                         std::uint64_t source) {
+        if (!verified_gap || !same_extent || !source || frame<=source || frame-source>RecentStableFrames)
+            return false;
+        if (!start) {start=frame;light=0;stable=0;}
+        return true;
+    }
+    constexpr float Brightness() const { return float(light)/float(Steps); }
+    static constexpr float Present(float brightness,bool wide_output) {
+        return brightness<1.0f && !wide_output ? 0.0f : brightness;
+    }
+};
 struct DisplayRoute {bool redirect;unsigned width,height;bool sample_composed;};
 constexpr DisplayRoute RouteDisplay(bool composed,bool current_wide_scene,
                                     unsigned composed_width,unsigned composed_height,

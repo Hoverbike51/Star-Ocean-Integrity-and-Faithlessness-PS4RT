@@ -24,6 +24,7 @@
 #include "ps4rt_scene_preset.h"
 #include "ps4rt_hud_runtime.h"
 #include "ps4rt_presentation_trace.h"
+#include "ps4rt_portal_fade.h"
 #include "ps4rt_toggles.h"
 #include "ffx_vk_portable.h"
 #include "video_core/host_shaders/upscale_merge_comp.h"
@@ -284,10 +285,12 @@ void TemporalUpscaler::BeforeDisplay() {
     // This pass finishes the scene BEFORE OnFrameStart prepares the next one.
     // Preserve a dispatch already recorded by OnDraw; publish the finished frame below.
     pending_wide_display=false;
+    fade_gap=false;
     if (Ps4RtSettings::Get().native_scene) {
         camera_motion.CommitFrameCamera();
+        const auto spatial_aspect=camera_motion.PresentationAspect();
         pending_wide_display=Ps4RtUltrawide::Enabled()&&UiComposition::WideDisplayScene(
-            camera_motion.HasFrameCamera(),camera_motion.FrameAspect(),
+            spatial_aspect>0.f,spatial_aspect,
             Ps4RtUltrawide::Ratio(Ps4RtUltrawide::session_output));
         TracePresentation(Ps4RtPresentation::Stage::BeforeDisplay,ldr_target,camera_motion.Depth(),false,0,0,
             pending_wide_display?Ps4RtPresentation::SpatialDisplay:0);
@@ -318,14 +321,22 @@ void TemporalUpscaler::BeforeDisplay() {
             RunUiOnly(ldr_target,camera_motion.Depth());
         if (Active() && !ui_phase)
             Ps4RtSettings::Get().temporal_problem = "FSR is waiting for a 3D scene; original rendering is active.";
+        fade_gap=Ps4RtUltrawide::Enabled() && !ui_phase && !ldr_target && !(spatial_aspect>0.f);
         Ps4RtSettings::Get().overlay_reconstruction = performance_reconstruction_state;
         return;
     }
     Ps4RtSettings::Get().overlay_reconstruction = performance_reconstruction_state;
 }
 
-bool TemporalUpscaler::OnFrameStart() {
+static bool TransitionMaskEnabled() {
+    return Ps4RtUltrawide::live_available && Ps4RtUltrawide::Enabled() &&
+           Ps4RtUltrawide::Ratio(Ps4RtUltrawide::session_output.load())>1.8f;
+}
+
+bool TemporalUpscaler::OnFrameStart(VAddr display_address) {
+    const bool own_display_route=Ps4RtSettings::Get().native_scene && Ps4RtUltrawide::Enabled();
     // OnFrameStart follows BeforeDisplay. Do not clear the completed frame's snapshot.
+    const u32 finished_width=target_width,finished_height=target_height;
     performance_reconstruction_state = 0;
     ++display_frame;
     presentation_seen=0;
@@ -373,9 +384,13 @@ bool TemporalUpscaler::OnFrameStart() {
     const bool jitter_on = active && settings.jitter && !Ps4RtToggle::Disabled(1u << 25);
     const int upscaler = settings.upscaler.load();
     const int output = settings.output_res.load();
-    const bool output_changed = !scaled_session && applied_output != output;
+    const bool live_projection=Ps4RtUltrawide::live_available;
+    const bool projection_changed=live_projection && Ps4RtUltrawide::CommitLiveProjection(output);
+    const auto content=Ps4RtUltrawide::Content(output);
+    const bool output_changed = !scaled_session && (applied_output != output ||
+        (live_projection && (projection_changed || target_width!=u32(content.width) ||
+                                             target_height!=u32(content.height))));
     if (output_changed) {
-        const auto content=Ps4RtUltrawide::Content(output);
         target_width = content.width;
         target_height = content.height;
         std::printf("Output resolution: %dx%d (live); presentation image: %ux%u\n",
@@ -383,6 +398,8 @@ bool TemporalUpscaler::OnFrameStart() {
         failed = false;
         fsr4_failed = false;
     }
+    if(live_projection && !scaled_session)
+        Ps4RtUltrawide::PublishUiSize(target_width,target_height);
     if(active && settings.native_scene) {
         auto& state=Ps4RtSettings::Get();state.scene_preset=Ps4RtScene::ForOutput(state.scene_preset,target_width,target_height,Ps4RtUltrawide::Enabled());
     }
@@ -453,8 +470,25 @@ bool TemporalUpscaler::OnFrameStart() {
 
     // The display pass of an upscaled frame reads the upscaled UI image.
     const auto route=UiComposition::RouteDisplay(ui_phase,pending_wide_display,
-        ui_width,ui_height,target_width,target_height);
+        ui_width,ui_height,finished_width,finished_height);
+    const bool verified_transition_source=pending_wide_display && route.redirect &&
+                                          ldr_target && ui_phase && ui_color==ldr_target;
+    transition_verified_source.store(verified_transition_source,std::memory_order_relaxed);
+    if (transition_black.start || TransitionMaskEnabled()) {
+        const auto frame=display_frame.load(std::memory_order_relaxed);
+        const bool same_extent=finished_width==target_width && finished_height==target_height;
+        const bool enabled=TransitionMaskEnabled() && !changed && same_extent;
+        // Arm before the first guest render/present, not at a later GUI draw.
+        // The recent proven wide composition excludes boot and ordinary menus.
+        if(!enabled) verified_scene_witness=0;
+        if(enabled && !transition_black.start)
+            transition_black.Begin(fade_gap,same_extent,frame,verified_scene_witness);
+        if(enabled && verified_transition_source) verified_scene_witness=frame;
+        transition_black.Advance(enabled,verified_transition_source,frame);
+        transition_light.store(transition_black.Brightness(),std::memory_order_relaxed);
+    }
     display_redirect=route.redirect;
+    display_route_owner=own_display_route && route.redirect ? display_address : 0;
     display_ui_snapshot=route.sample_composed;
     display_width=route.width;display_height=route.height;
     pending_wide_display=false;
@@ -1475,7 +1509,7 @@ void TemporalUpscaler::OnDraw(u64 vs_hash, VideoCore::ImageId color,
         // Native 3D composition belongs at the explicit final scene-copy
         // boundary. An earlier Scaleform pass must not snapshot the wrong
         // image as a 16:9 menu and mark the entire frame complete.
-        if(!UiComposition::NativeMenuBackground(camera_motion.HasFrameCamera(),bool(ldr_target),bool(scene_color))) return;
+        if(!UiComposition::NativeMenuBackground(camera_motion.PresentationAspect()>0.f,bool(ldr_target),bool(scene_color))) return;
     }
     (void)blended; // Kept in the shared OnDraw API for downstream ports.
     if (!Scaled() && vs_hash == ui_trigger_vs) done_this_frame = true;
@@ -2070,12 +2104,12 @@ bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
     const auto& image = texture_cache.GetImage(color);
     const VAddr address = image.info.guest_address;
     if (!DisplayRegistry::IsDisplayBuffer(address)) {
-        display_redirect = false;
+        if (!display_route_owner) display_redirect = false;
         return false;
     }
     std::scoped_lock lock{display_mutex};
     auto& display = displays[address];
-    if (!display_redirect) {
+    if (!UiComposition::DisplayRouteForAttachment(display_redirect,display_route_owner,address)) {
         if (Ps4RtSettings::Get().native_scene && display.valid &&
             image.info.size.width == 1920 && image.info.size.height == 1080 &&
             image.info.resources.levels == 1 && image.info.resources.layers == 1 &&

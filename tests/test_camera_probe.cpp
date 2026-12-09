@@ -43,6 +43,10 @@ extern "C" int runtime_memory_is_mapped(std::uintptr_t address,std::uint64_t byt
     return 0;
 }
 
+namespace Ps4RtSettings {
+Values& Get() { static Values fixture; return fixture; }
+}
+
 int main(int argc,char** argv) {
     using namespace Ps4RtCameraProbe;
     std::vector<unsigned char> image(SceneGlobal+8);
@@ -87,6 +91,27 @@ int main(int argc,char** argv) {
     Write(camera,0xeb0,32.0f/9); Write(lens,0xc,0.7853982f);
     const auto configured_image=image;
     base=pointer(image); loaded_image=image; original=&NativeFollow;
+    // The verified main camera can be replaced/reset to the stock ratio
+    // while the requested window mode stays identical to startup.
+    auto& settings=Ps4RtSettings::Get();
+    launch_projection=Ps4RtOutput::Find(5120,1440);
+    settings.output_res=launch_projection;
+    settings.display_mode=Ps4RtGraphics::Windowed;
+    settings.output_aspect=Ps4RtOutput::All;
+    settings.display_window_modes=1ull<<launch_projection;
+    Write(camera,0,pointer(image)+0x972000);
+    Write(camera,0xeb0,16.f/9);
+    RequestLiveProjection(pointer(camera)+16); // do not touch secondary cameras
+    assert(Ps4RtUltrawide::live_request<0);
+    RequestLiveProjection(pointer(camera));
+    float applied{};
+    std::memcpy(&applied,camera.data()+0xeb0,sizeof applied);
+    assert(applied==32.f/9 && (camera[0xe93]&2) && Ps4RtUltrawide::live_request==launch_projection);
+    Write(camera,0xeb0,1.5f); // unknown camera state still refuses patch
+    RequestLiveProjection(pointer(camera));
+    std::memcpy(&applied,camera.data()+0xeb0,sizeof applied);
+    assert(applied==1.5f);
+    Write(camera,0xeb0,32.f/9);
     expected_object=controller.data(); expected_delta=1.0f;
     Follow(expected_object,expected_delta);
     assert(original_calls==1 && count==0 && !wrong_arguments);

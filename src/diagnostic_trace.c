@@ -10,6 +10,17 @@ typedef struct {
 static Slot slots[SO5_DIAG_THREADS];
 static atomic_uint used, dropped;
 static atomic_int enabled;
+static atomic_uint thread_affinity;
+void so5_diag_set_thread_affinity(unsigned mode) {
+    atomic_store_explicit(&thread_affinity,mode,memory_order_relaxed);
+}
+const char *so5_diag_thread_affinity_name(void) {
+    switch (atomic_load_explicit(&thread_affinity,memory_order_relaxed)) {
+    case SO5_AFFINITY_STANDARD: return "standard";
+    case SO5_AFFINITY_WINDOWS: return "windows-scheduler";
+    default: return "not-initialized";
+    }
+}
 static atomic_uint_fast64_t totals[SO5_DIAG_PHASES];
 static _Thread_local unsigned local_slot; /* zero: unregistered; capacity + 1: full */
 static uint64_t frequency;

@@ -9,4 +9,6 @@ namespace Ps4RtCameraProbe {
 void Initialize(std::span<unsigned char> image, std::string_view serial,
                 std::string_view version);
 void Report();
+void InitializeLiveProjection(std::span<unsigned char> image,std::string_view serial,
+                              std::string_view version,int startup);
 }

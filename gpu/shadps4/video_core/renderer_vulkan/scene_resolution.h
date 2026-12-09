@@ -17,6 +17,11 @@ inline Size ForPreset(int preset, Size output = {}) {
     return {uint32_t(std::max(1l, std::lround(output.width / scale / 2)) * 2),
             uint32_t(std::max(1l, std::lround(output.height / scale / 2)) * 2)};
 }
+// Original is 1080 lines, not necessarily a 1920-pixel raster. A confirmed
+// non-standard projection still needs matching color/depth proxies with FSR.
+constexpr bool UsesTemporalSceneTargets(int preset, bool adjusted_projection) {
+    return preset >= 0 || adjusted_projection;
+}
 constexpr uint32_t Pack(Size size) { return size.width | (size.height << 16); }
 constexpr Size Unpack(uint32_t packed) {
     return packed ? Size{packed & 65535u, packed >> 16} : Size{};

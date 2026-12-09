@@ -13,6 +13,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -25,6 +26,7 @@
 #include "video_core/renderer_vulkan/vk_dlss.h"
 #include "video_core/renderer_vulkan/vk_fsr4.h"
 #include "video_core/renderer_vulkan/scene_resolution.h"
+#include "video_core/renderer_vulkan/ui_composition.h"
 #include "video_core/texture_cache/image.h"
 #include "ps4rt_ultrawide.h"
 
@@ -69,7 +71,7 @@ public:
     void OnDispatch(u64 cs_hash);
 
     /// Start of a frame in the command stream (display pass).
-    bool OnFrameStart();
+    bool OnFrameStart(VAddr display_address);
     /// Complete native-scene rendering before the final display copy.
     void BeforeDisplay();
     // Read-only, bounded observations of actual vertex-constant copies. Does
@@ -138,6 +140,13 @@ public:
         u32 width, height;
     };
     bool DisplayOverride(VAddr address, Display& display);
+    bool VerifiedTransitionSource() const {
+        return transition_verified_source.load(std::memory_order_relaxed);
+    }
+    float TransitionBrightness(bool wide_output) const {
+        return UiComposition::TransitionBlackFade::Present(
+            transition_light.load(std::memory_order_relaxed),wide_output);
+    }
 
 private:
     /// ps4rt: views of guest images the upscaler reads, kept across frames: FSR 4 registers
@@ -248,7 +257,13 @@ private:
     bool display_ui_snapshot = false; ///< a composition was actually produced in this frame
     bool pending_wide_display = false; ///< current camera evidence, consumed at the next display boundary
     u32 display_width = 1920, display_height = 1080;
-    u64 display_frame = 0;
+    VAddr display_route_owner = 0; ///< verified scene-copy destination, until the next boundary
+    bool fade_gap = false;
+    std::atomic<u64> display_frame{0};
+    UiComposition::TransitionBlackFade transition_black{};
+    std::atomic<float> transition_light{1.0f};
+    std::atomic<bool> transition_verified_source{false};
+    u64 verified_scene_witness=0;
     u32 presentation_seen = 0;
     u32 presentation_display_samples = 0;
     std::array<std::pair<u64,u64>,24> projection_observations{};

@@ -1,10 +1,18 @@
-Star Ocean 5 - Windows 10/11 x64 - Experimental version 1.1.3
+Star Ocean 5 - Windows 10/11 x64 - Experimental version 1.1.4
 ==========================================================
 
 Start Star Ocean 5 Launcher.exe at the root of the extracted player folder.
 The real launcher, game runtime, updater, extractor and core DLLs are in bin.
 The optional AMD provider and its dependencies are in gpu/assets/amd-fsr-sdk24/.
 Keep the complete folder together and use a writable location.
+
+Performance troubleshooting (Issue #11 only):
+Close the launcher, then run this command in PowerShell from the player folder:
+  & ".\Star Ocean 5 Launcher.exe" --create-performance-compatibility-shortcut
+Use "Star Ocean 5 Launcher - Performance Compatibility" on the desktop.
+It opens the usual launcher: adjust your settings, then click Play. This mode lets
+Windows place the game's threads without changing their priorities. It does not
+change saves or settings. Use "Star Ocean 5 Launcher" for standard behavior.
 
 No PS4 game data or firmware is included. Supply your own supported decrypted
 Star Ocean 5 PS4 game directory or supported PKG. CUSA03219 is the tested edition;
@@ -34,11 +42,14 @@ Console output remains English and can be selected/copied or exported. Performan
 capture is optional and disabled by default. Enable its tools in Advanced, then arm
 Capture next session in Logs and diagnostics. Enabling tools alone does not record.
 
-Version 1.1.3 refreshes update and PKG dialogs, protects selection popups and
-color-codes the stable Technical overlay. Its UI additions cover all 12 languages.
+Version 1.1.4 completes the Essentiel dialogs: closing the launcher/game, update
+checks and results, cache and compatibility warnings, selectors and startup errors.
+Manual update checks show a cancelable activity bar; canceling also suppresses late
+results. The stable color-coded Technical overlay is retained. UI additions cover
+all 12 launcher languages; startup system errors use the Windows language.
 The 1.1.2 rendering improvements remain: custom-aspect scene/UI composition and full-window black
-fades. Residual camera-dependent shader/texture patterns remain visible in some
-locations, including with reconstruction disabled; a definitive fix is not included.
+fades. Version 1.1.4 also fixes camera-dependent floor-tile doubling outside 16:9,
+verified at 21:9 and 32:9 in Fidel's house without changing custom HUD scaling.
 
 Known issue: FSR 4 v07 may show an outdoor/zone-transition bottom-edge line and reduced
 smoothing. No correction is included in this source update. Reconstruction off avoids

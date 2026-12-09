@@ -41,9 +41,27 @@ inline bool Adjusted(int output) {
     const auto group=Ps4RtOutput::Group(output);
     return Wide(output) || group==Ps4RtOutput::Ratio4_3 || group==Ps4RtOutput::Ratio16_10;
 }
+// These monitor modes appear in All but have no HUD Studio aspect family.
+inline bool ExtraLiveAspectSize(int width,int height) {
+    return width>0 && height>0 && (std::int64_t(width)*4==std::int64_t(height)*5 ||
+                                 std::int64_t(width)*2==std::int64_t(height)*3);
+}
+inline bool ExtraLiveAspect(int output) {
+    return output>=0 && output<Ps4RtOutput::Count &&
+        ExtraLiveAspectSize(Ps4RtOutput::Widths[output],Ps4RtOutput::Heights[output]);
+}
+inline bool LiveSupports(int output) {
+    return output>=0 && output<Ps4RtOutput::Count &&
+        (Ps4RtOutput::Group(output)!=Ps4RtOutput::All || ExtraLiveAspect(output));
+}
 inline float Ratio(int output) {
     return output>=0 && output<Ps4RtOutput::Count?
         float(Ps4RtOutput::Widths[output])/Ps4RtOutput::Heights[output]:16.f/9;
+}
+inline bool IsLiveCameraBaseline(float aspect,int startup,int last_write) {
+    if(!std::isfinite(aspect)) return false;
+    return std::abs(aspect-16.f/9)<.006f || std::abs(aspect-Ratio(startup))<.006f ||
+           (last_write>=0 && std::abs(aspect-Ratio(last_write))<.006f);
 }
 // Called before relocation protection and guest initializers. Never touches the
 // on-disk eboot, target allocation sizes, save data or game logic.
@@ -54,11 +72,44 @@ inline bool Patch(std::span<unsigned char> image,std::string_view serial,std::st
     return true;
 }
 inline std::atomic<int> session_output{-1};
-inline bool Enabled() {return Adjusted(session_output.load());}
+// Experimental native camera path: only publish a projection confirmed by scene geometry.
+inline std::atomic<int> live_request{-1};
+inline std::atomic<bool> live_available{false};
+inline std::atomic<int> live_confirmed{-1};
+inline std::atomic<std::uint64_t> live_ui_size{0};
+inline void PublishUiSize(unsigned width,unsigned height) {
+    live_ui_size.store(std::uint64_t(width)<<32 | height);
+}
+inline Ps4RtOutput::Size PublishedUiSize(Ps4RtOutput::Size fallback) {
+    const auto size=live_ui_size.load();
+    return size?Ps4RtOutput::Size{int(size>>32),int(size&0xffffffffu)}:fallback;
+}
+inline void ConfirmLiveProjection(float observed) {
+    const int requested=live_request.load();
+    if(requested>=0 && std::isfinite(observed) && std::abs(observed-Ratio(requested))<.006f)
+        live_confirmed.store(requested);
+}
+inline bool CommitLiveProjection(int output) {
+    const int confirmed=live_confirmed.exchange(-1);
+    // Drop a late confirmation from a resolution the player already left.
+    if(confirmed<0 || confirmed!=live_request.load() || confirmed!=output) return false;
+    return session_output.exchange(confirmed)!=confirmed;
+}
+inline bool Enabled() {
+    const auto output=session_output.load();
+    return Adjusted(output) || (live_available.load() && ExtraLiveAspect(output));
+}
 inline bool WideEnabled() {return Wide(session_output.load());}
 inline Ps4RtOutput::Size Content(int output) {
-    if(Enabled() && Adjusted(output)) return {Ps4RtOutput::Widths[output],Ps4RtOutput::Heights[output]};
-    return Ps4RtOutput::Content(output);
+    const int startup=session_output.load();
+    if(!Adjusted(startup) && !(live_available.load() && ExtraLiveAspect(startup))) return Ps4RtOutput::Content(output);
+    output=std::clamp(output,0,Ps4RtOutput::Count-1);
+    const int w=Ps4RtOutput::Widths[output],h=Ps4RtOutput::Heights[output];
+    if(std::abs(Ratio(output)-Ratio(startup))<.001f) return {w,h};
+    // A window can change shape live; the already initialized camera cannot.
+    const std::int64_t sw=Ps4RtOutput::Widths[startup],sh=Ps4RtOutput::Heights[startup];
+    if(w*sh>=h*sw) return {std::max(2,int(h*sw/sh)&~1),h};
+    return {w,std::max(2,int(w*sh/sw)&~1)};
 }
 // The engine copies the descriptor at startup. Keep live resolution changes in
 // the same exact projection ratio; changing aspect requires a new game launch.
@@ -70,6 +121,15 @@ inline std::uint64_t SessionModes(std::uint64_t modes) {
         if(!allowed) modes&=~(1ull<<i);
     }
     return modes;
+}
+// The windowed All list uses the identical monitor mask as the launcher.
+inline std::uint64_t OutputModes(std::uint64_t monitor_modes,bool windowed,int aspect) {
+    if(aspect==Ps4RtOutput::All) return windowed?monitor_modes:SessionModes(monitor_modes);
+    return Ps4RtOutput::Filter(SessionModes(monitor_modes),aspect);
+}
+inline bool TemporalAllowed(int output) {
+    const auto size=Content(output);
+    return Ps4RtOutput::TemporalAllowed(output) && size.width>=640 && size.height>=360;
 }
 struct Layout {float scale_x,scale_y,offset_x,offset_y;};
 inline Layout Hud(unsigned width,unsigned height) {

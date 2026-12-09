@@ -1,5 +1,5 @@
 > [!NOTE]
-> The current Windows source version is **1.1.3**, with refreshed Cockpit update/PKG panels, protected selection popups and a color-coded Technical overlay. <br>
+> The current Windows source version is **1.1.4**, with complete Essentiel dialogs, guarded exploration leader changes, live widescreen output changes and transition masking. <br>
 > Tested with `Ryzen 9 9950X3D2` CPU with `Radeon RX 9070 XT` GPU running Windows 11 x64 <br>
 > Tested with `Intel i5 7th Gen` CPU with `Nvidia GTX 1050 Ti` GPU running Windows 10 x64 (laptop)
 
@@ -12,14 +12,15 @@
 
 ![logo_cover](docs/images/readme/cover_logo_windows.png)
 <p align="center">
-<a href="https://ps4rt.dev" rel="nofollow"><img src="https://camo.githubusercontent.com/6cb97f075e7a4d8be62beba66e1c9ff78ba3d867d7d9f2a78a0a186c6403eed3/68747470733a2f2f696d672e736869656c64732e696f2f62616467652f576562736974652d50533452542d677265656e6c3f7374796c653d666f722d7468652d6261646765" alt="Website PS4RT" data-canonical-src="https://img.shields.io/badge/Website-ps4rt-greenlight?style=for-the-badge" style="max-width: 100%;"></a></p>
+<a href="https://ps4rt.dev" rel="nofollow"><img src="icons/Website-ps4rt-greenlight.svg" alt="Website PS4RT"></a></p>
 <p align="center">  
-<a href="https://github.com/Hoverbike51/Star-Ocean-Integrity-and-Faithlessness-PS4RT/releases" rel="nofollow"><img src="https://camo.githubusercontent.com/03a3895182681b7b79a28e779557a9d8c3db90d46522cf60d08cd643ec9d22ae/68747470733a2f2f696d672e736869656c64732e696f2f62616467652f57696e646f77732d72656c656173652d626c75653f7374796c653d666f722d7468652d6261646765266c6f676f3d77696e646f7773266c696e6b3d68747470732533412532462532466769746875622e636f6d253246486f76657262696b653531253246537461722d4f6365616e2d496e746567726974792d616e642d46616974686c6573736e6573732d505334525425324672656c6561736573" alt="Windows Release" data-canonical-src="https://img.shields.io/badge/Windows-release-blue?style=for-the-badge" style="max-width: 100%;"></a>
-<a href="https://github.com/HekamiAeon/Star-Ocean-Integrity-and-Faithlessness-PS4RT/releases" rel="nofollow"><img src="https://camo.githubusercontent.com/e930e6eead8df19d9d58b6ad681124e5d070cabb27a7b8ada5afe0b9e344ea95/68747470733a2f2f696d672e736869656c64732e696f2f62616467652f4c696e75782d72656c656173652d79656c6c6f773f7374796c653d666f722d7468652d6261646765266c6f676f3d77696e646f7773266c696e6b3d68747470732533412532462532466769746875622e636f6d253246486f76657262696b653531253246537461722d4f6365616e2d496e746567726974792d616e642d46616974686c6573736e6573732d505334525425324672656c6561736573" alt="Linux Release" data-canonical-src="https://img.shields.io/badge/Linux-release-yellow?style=for-the-badge" style="max-width: 100%;"></a>
+<a href="https://github.com/Hoverbike51/Star-Ocean-Integrity-and-Faithlessness-PS4RT/releases" rel="nofollow"><img src="icons/Windows-release-blue.svg" alt="Windows Release"></a>
+<a href="https://github.com/HekamiAeon/Star-Ocean-Integrity-and-Faithlessness-PS4RT/releases" rel="nofollow"><img src="icons/Linux-release-yellow.svg" alt="Linux Release"></a>
 </p>
 
 
-Version **1.1.3**, for **Windows 10/11 x64**. This branch adapts the game-specific PS4RT
+
+Version **1.1.4**, for **Windows 10/11 x64**. This branch adapts the game-specific PS4RT
 compatibility runtime for Star Ocean: Integrity and Faithlessness (PS4).
 It is experimental and has not been validated across a complete playthrough or every PC.
 
@@ -31,13 +32,23 @@ but marked as untested; unrelated titles and PS3 editions are rejected.
 
 - [Illustrated launcher guide](docs/LAUNCHER_GUIDE.md): setup, saves, video, input, updates and diagnostics.
 - [Illustrated in-game menu guide](docs/IN_GAME_MENU_GUIDE.md): the seven tabs, live settings and preset limits.
+- [PDF user guides](launcher/assets/guides/README.txt): separate illustrated editions, including the Quick Start and Glossary.
 - [Complete Windows changelog](CHANGELOG.md): current changes, earlier development stages and known limits.
+- [1.1.4 gameplay verification](docs/RELEASE.md#in-game-verification-for-the-corrective-changes): leader changes, Fidel follow, transitions, battles and audio recovery.
 
-> [!WARNING]
-> **1.1.3 known visual issue:** residual camera-dependent shader/texture patterns remain
-> visible in some locations at custom aspect ratios, including with reconstruction off.
-> The black-fade correction has been validated locally; removal of all residual artifacts
-> is not considered complete. See the [1.1.2 release notes](docs/RELEASE.md#changes-in-v112).
+> [!NOTE]
+> **1.1.4 rendering fix:** corrected the camera-dependent floor-tile doubling seen at
+> non-16:9 ratios in Fidel's house, verified in-game at 21:9 and 32:9. This does not
+> resolve unrelated pixelation or reconstruction issues. The full-window blackout separately
+> masks the native 16:9 fallback on tested 21:9 and 32:9 transitions.
+> See [1.1.4 validation and limits](docs/RELEASE.md#validation-status).
+
+## Reporting an issue
+
+Use the [GitHub issue chooser](https://github.com/Hoverbike51/Star-Ocean-Integrity-and-Faithlessness-PS4RT/issues/new/choose)
+to file a bug or suggest a feature. For rendering reports, include the **applied** internal
+resolution, not just the output resolution. Review any logs for personal information before
+attaching them. See the [performance capture steps](docs/LAUNCHER_GUIDE.md#performance-probe-111).
 
 ## Playing
 
@@ -55,7 +66,8 @@ PKG import uses the independent native **PkgExtractor.exe**. It needs a known cr
 passcode; the launcher supports the standard all-zero passcode. See [format limits](docs/LAUNCHER_GUIDE.md#game).
 
 The Windows launcher provides game/save management, input mapping, video settings, diagnostics,
-optional performance capture and a native GitHub updater. Console diagnostics remain English;
+optional [performance capture and Stream mode](docs/LAUNCHER_GUIDE.md#stream-diagnostics-opt-in),
+and a native GitHub updater. Console diagnostics remain English;
 the launcher supports 12 interface languages.
 
 Graphics settings can also be opened in game with **Insert** or **L2 + R3 click**.
@@ -65,7 +77,9 @@ Aspect ratio filters output choices by All, `4:3`, `16:9`, `16:10`, `21:9` or `3
 families are omitted. Windowed/borderless outputs fit the physical monitor bounds, while
 exclusive fullscreen choices also require an exact Windows display mode. The runtime
 independently validates the selected monitor and output. See the supported catalog and
-limits in [window presentation](docs/LAUNCHER_GUIDE.md#video).
+limits in [window presentation](docs/LAUNCHER_GUIDE.md#video). On the verified
+CUSA03219 / APP_VER 01.00 profile, **Windowed + All** also allows compatible output
+and aspect changes in the in-game **Display** tab.
 The default scene input is 1080p. With reconstruction disabled, manual internal scene
 resolution can be selected up to 2160p subject to device/runtime checks. With reconstruction
 enabled, use the provider's presets. See [image settings and limits](docs/IN_GAME_MENU_GUIDE.md#image).
@@ -105,8 +119,7 @@ Enabling the tools alone does not start a recording.
 runtime synchronization waits and requested/effective reconstruction settings. Bounded
 contexts around frames over 100 ms include sampled busy threads and runtime wait snapshots.
 See the [updated capture procedure](docs/LAUNCHER_GUIDE.md#performance-probe-111).
-This improves evidence collection for performance investigations; it does not claim to fix
-the hardware-dependent slowdown reported in issue #11.
+The capture tools collect diagnostics; they do not enable Performance Compatibility.
 
 ## Building from source on Windows
 
@@ -125,10 +138,12 @@ From a terminal in the checkout:
 
 ```powershell
 .\build-windows.cmd
-& '.\dist\ps4rt-star-ocean-5-windows-x64-v1.1.3-latest\Star Ocean 5 Launcher.exe'
+& '.\dist\ps4rt-star-ocean-5-windows-x64-v1.1.4-latest\Star Ocean 5 Launcher.exe'
 ```
 
 The CMD build creates a separate, clean player folder without a ZIP by default.
+On success, the build waits five seconds before exiting. Use `-NoExitDelay` to skip
+this delay in automation. An existing terminal remains open.
 The explicit form remains available:
 
 ```powershell
@@ -141,7 +156,7 @@ OK: the native runtime, launcher, extractor and updater are complete without MSY
 ```
 Job is done!
 
-The folder is created under `dist/ps4rt-star-ocean-5-windows-x64-v1.1.3-latest/`.
+The folder is created under `dist/ps4rt-star-ocean-5-windows-x64-v1.1.4-latest/`.
 The name is read from `VERSION`; no user-specific absolute path is stored in the build scripts.
 Keep that entire folder for playing; source files and build intermediates stay in the checkout.
 The root launcher is a small native bootstrap, with no application DLLs at the root.
@@ -152,6 +167,19 @@ Only an approved release workflow should create and publish the distributable ZI
 
 Developer tests use `build-windows.cmd -Test`. Python is a developer test/reference tool only.
 The build detects relocated CMake caches so a copied source checkout can be rebuilt elsewhere.
+
+### Performance Compatibility shortcut (Issue #11)
+
+If you experience the thread-scheduling slowdown with the standard launcher, close it.
+Open PowerShell in the player folder (next to the launcher EXE) and run:
+
+```powershell
+& ".\Star Ocean 5 Launcher.exe" --create-performance-compatibility-shortcut
+```
+
+Open **Star Ocean 5 Launcher - Performance Compatibility** from the desktop and click **Play**.
+This optional shortcut lets Windows place game threads without changing their priorities.
+The standard launcher and normal shortcuts are unchanged; no second build is needed.
 
 ## Updates and project credits
 

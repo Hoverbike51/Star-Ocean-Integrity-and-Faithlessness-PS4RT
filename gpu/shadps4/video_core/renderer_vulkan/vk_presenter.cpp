@@ -2,6 +2,10 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <chrono>
+
+#include "ps4rt_stream_events.h"
 #include "common/debug.h"
 #include "common/elf_info.h"
 #include "common/io_file.h"
@@ -222,6 +226,13 @@ Presenter::~Presenter() {
     Check(flip_scheduler.CommandBuffer().reset());
 
     const vk::Device device = instance.GetDevice();
+    for(auto& slot:lookahead_images) {
+        if(slot.frame.image_view)device.destroyImageView(slot.frame.image_view);
+        if(slot.frame.image)vmaDestroyImage(instance.GetAllocator(),slot.frame.image,slot.frame.allocation);
+    }
+    if (portal_preview.image_view) device.destroyImageView(portal_preview.image_view);
+    if (portal_preview.image)
+        vmaDestroyImage(instance.GetAllocator(),portal_preview.image,portal_preview.allocation);
     for (auto& frame : present_frames) {
         vmaDestroyImage(instance.GetAllocator(), frame.image, frame.allocation);
         device.destroyImageView(frame.image_view);
@@ -371,6 +382,70 @@ static vk::Format GetFrameViewFormat(const Libraries::VideoOut::PixelFormat form
 }
 
 
+static void CopyTransitionFrame(vk::CommandBuffer cmdbuf,const Frame& frame,Frame& destination,
+                                vk::ImageLayout source_layout,vk::ImageLayout destination_layout,
+                                vk::ImageLayout final_layout) {
+    const auto barrier=[](vk::Image image,vk::ImageLayout from,vk::ImageLayout to) {
+        return vk::ImageMemoryBarrier2{
+            .srcStageMask=vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask=vk::AccessFlagBits2::eMemoryWrite|vk::AccessFlagBits2::eMemoryRead,
+            .dstStageMask=vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask=vk::AccessFlagBits2::eMemoryWrite|vk::AccessFlagBits2::eMemoryRead,
+            .oldLayout=from,.newLayout=to,
+            .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+            .image=image,.subresourceRange={vk::ImageAspectFlagBits::eColor,0,1,0,1}};
+    };
+    const std::array before{
+        barrier(frame.image,source_layout,vk::ImageLayout::eTransferSrcOptimal),
+        barrier(destination.image,destination_layout,vk::ImageLayout::eTransferDstOptimal)};
+    cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount=2,.pImageMemoryBarriers=before.data()});
+    const vk::ImageCopy copy{
+        .srcSubresource=MakeImageSubresourceLayers(),.dstSubresource=MakeImageSubresourceLayers(),
+        .extent={frame.width,frame.height,1}};
+    cmdbuf.copyImage(frame.image,vk::ImageLayout::eTransferSrcOptimal,destination.image,
+                     vk::ImageLayout::eTransferDstOptimal,copy);
+    const std::array after{
+        barrier(frame.image,vk::ImageLayout::eTransferSrcOptimal,source_layout),
+        barrier(destination.image,vk::ImageLayout::eTransferDstOptimal,final_layout)};
+    cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount=2,.pImageMemoryBarriers=after.data()});
+}
+
+void Presenter::RetainPortalPreview(vk::CommandBuffer cmdbuf,const Frame& frame) {
+    CopyTransitionFrame(cmdbuf,frame,portal_preview,vk::ImageLayout::eGeneral,
+        portal_preview_valid ? vk::ImageLayout::eShaderReadOnlyOptimal : vk::ImageLayout::eUndefined,
+        vk::ImageLayout::eShaderReadOnlyOptimal);
+}
+void Presenter::PrepareLookAhead(const Frame& frame,int output) {
+    if (lookahead_output==output && lookahead_images[0].frame.width==frame.width &&
+        lookahead_images[0].frame.height==frame.height &&
+        lookahead_images[0].frame.format==frame.format) return;
+    draw_scheduler.Finish();
+    lookahead={};
+    for(auto& slot:lookahead_images) {
+        if(!slot.frame.image || slot.frame.width!=frame.width || slot.frame.height!=frame.height ||
+           slot.frame.format!=frame.format) {
+            RecreateFrame(&slot.frame,frame.width,frame.height);
+            slot.initialized=false;
+        }
+    }
+    lookahead_output=output;
+}
+void Presenter::ApplyLookAhead(vk::CommandBuffer cmdbuf,Frame& frame) {
+    const auto indices=lookahead.Push();
+    auto& write=lookahead_images[indices.store];
+    auto& read=lookahead_images[indices.show];
+    CopyTransitionFrame(cmdbuf,frame,write.frame,vk::ImageLayout::eGeneral,
+        write.initialized ? vk::ImageLayout::eGeneral : vk::ImageLayout::eUndefined,
+        vk::ImageLayout::eGeneral);
+    write.initialized=true;
+    write.frame.reconstruction_state=frame.reconstruction_state;
+    if(indices.store!=indices.show) {
+        CopyTransitionFrame(cmdbuf,read.frame,frame,vk::ImageLayout::eGeneral,
+            vk::ImageLayout::eGeneral,vk::ImageLayout::eGeneral);
+        frame.reconstruction_state=read.frame.reconstruction_state;
+
+    }
+}
 Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& attribute,
                                VAddr cpu_address) {
     // as raw 32-bit pixels (menus and movies included; the upscaler dumps scene frames only).
@@ -379,7 +454,44 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 
     // ps4rt: scaled upscaler presets: the output-size display buffer drawn by the port.
     TemporalUpscaler::Display display{};
-    const bool upscaled = rasterizer->GetUpscaler().DisplayOverride(cpu_address, display);
+    auto& upscaler=rasterizer->GetUpscaler();
+    const bool upscaled=upscaler.DisplayOverride(cpu_address,display);
+    const bool preview_enabled=Ps4RtUltrawide::live_available &&
+                              Ps4RtUltrawide::Enabled() && Ps4RtUltrawide::Ratio(Ps4RtUltrawide::session_output.load())>1.8f;
+    const int current_output=Ps4RtUltrawide::session_output.load();
+    const auto now_ms=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    const bool preview_ready=portal_preview_valid && portal_preview_output==current_output &&
+                             now_ms-portal_preview_ms<=1000;
+    if (!preview_enabled || (portal_fade.running && portal_preview_output!=current_output))
+        portal_fade={};
+    const float scene_brightness=upscaler.TransitionBrightness(upscaled);
+    auto fade=preview_enabled ? portal_fade.Update(now_ms,false,
+        preview_ready,scene_brightness) : Ps4RtPortalFade::Phase::Result{false,scene_brightness};
+    const auto native_pending=Ps4RtPortalFade::requested.load(std::memory_order_acquire);
+    std::uint64_t black_ticket=0;
+    const bool proven_scene=upscaled && upscaler.VerifiedTransitionSource();
+    if (!preview_enabled) {
+        deferred_mask={};
+    } else if (native_pending || deferred_mask.ticket) {
+        const auto mask=deferred_mask.Update(now_ms,native_pending,
+            Ps4RtPortalFade::map_epoch.load(std::memory_order_acquire),
+            preview_ready,proven_scene,scene_brightness);
+        fade={mask.hold,mask.light};
+        black_ticket=mask.ack;
+        // Never allow the separate fallback fade to restart after this mask.
+        portal_fade={};
+    }
+    const bool title_screen=Ps4RtTitle::ConsumeFrame();
+    const bool guarded_mode=preview_enabled;
+    const bool transition_pending=portal_fade.running || deferred_mask.ticket;
+    const bool protect_handoff=guarded_handoff.Hold(guarded_mode,
+        upscaled && !title_screen && !transition_pending && fade.light==1.f,
+        proven_scene, preview_ready && now_ms-portal_preview_ms<=100);
+    if (protect_handoff) {
+        fade={true,fade.light};
+
+    }
     VideoCore::ImageId image_id{};
     if (!upscaled) {
         auto desc = VideoCore::TextureCache::ImageDesc{attribute, cpu_address};
@@ -389,9 +501,31 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 
     // Guest-only title/movie frames have no wide scene override. Preserve their
     // raster aspect before the final fit instead of stretching them to 32:9.
-    Frame* frame = GetRenderFrame(Ps4RtUltrawide::Enabled() && !upscaled);
-    frame->original_aspect=Ps4RtUltrawide::Enabled() && !upscaled;
-    frame->title_screen=Ps4RtTitle::ConsumeFrame();
+    Frame* frame = GetRenderFrame(Ps4RtUltrawide::Enabled() && !upscaled && !fade.hold);
+    frame->original_aspect=Ps4RtUltrawide::Enabled() && !upscaled && !fade.hold;
+    const bool use_preview=fade.hold && portal_preview.width==frame->width &&
+                           portal_preview.height==frame->height && portal_preview.format==frame->format;
+    frame->black_portal_ticket=black_ticket;
+    frame->force_transition_black=false;
+    frame->title_screen=title_screen;
+    const bool lookahead_active=preview_enabled &&
+        upscaled && !frame->title_screen && !fade.hold && fade.light==1.f &&
+        !transition_pending && (!guarded_mode || proven_scene);
+    if(lookahead_active) {
+        PrepareLookAhead(*frame,current_output);
+    } else if(lookahead.filled) {
+
+        lookahead.Reset();
+    }
+    const bool capture_preview=preview_enabled && !transition_pending && proven_scene &&
+        !title_screen && !fade.hold && scene_brightness==1.f && (++portal_preview_skip%3==0 ||
+        !portal_preview_valid || portal_preview_output!=current_output);
+    if (capture_preview && (!portal_preview.image || portal_preview.width!=frame->width ||
+        portal_preview.height!=frame->height || portal_preview.format!=frame->format)) {
+        draw_scheduler.Finish();
+        RecreateFrame(&portal_preview,frame->width,frame->height);
+        portal_preview_valid=false;
+    }
     frame->reconstruction_state = !Ps4RtSettings::Get().native_scene || upscaled
         ? Ps4RtSettings::Get().overlay_reconstruction.load() : 0;
 
@@ -493,7 +627,30 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // the post process pass still sRGB encoded and has to be decoded there instead.
     pp_settings.srgb_input =
         attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb;
-    pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+    auto frame_pp=pp_settings;
+    frame_pp.transition_brightness=fade.hold && !use_preview ? 0.f :
+                                  (!use_preview && !upscaled && portal_fade.running ? 0.f : fade.light);
+    if(use_preview) {
+        frame_pp.already_processed=1;
+        pp_pass.Render(cmdbuf,portal_preview.image_view,{portal_preview.width,portal_preview.height},
+                       *frame,frame_pp);
+    } else {
+        pp_pass.Render(cmdbuf,image_view,image_size,*frame,frame_pp);
+    }
+    if(lookahead_active && !frame->title_screen) ApplyLookAhead(cmdbuf,*frame);
+    if(preview_enabled && frame_pp.transition_brightness<=0.f) {
+        frame->force_transition_black=true;
+
+    }
+    if(preview_enabled) Ps4RtPortalFade::preview_heartbeat_ms.store(
+        (preview_ready || capture_preview) && proven_scene ?
+        now_ms : 0,std::memory_order_release);
+    if(capture_preview) {
+        RetainPortalPreview(cmdbuf,*frame);
+        portal_preview_output=current_output;
+        portal_preview_ms=now_ms;
+        portal_preview_valid=true;
+    }
     if (upscaled && graphics.native_scene) {
         // DisplayOverride and later HUD writes use General. Restore it after
         // sampling; a held/repeated display has no intervening draw to do so.
@@ -547,6 +704,8 @@ Frame* Presenter::PrepareBlankFrame(bool present_thread) {
     // Request a free presentation frame.
     Frame* frame = GetRenderFrame();
     frame->original_aspect=false;
+    frame->force_transition_black=false;
+    frame->black_portal_ticket=0;
     frame->reconstruction_state=0;
     frame->title_screen=Ps4RtTitle::ConsumeFrame();
 
@@ -798,14 +957,14 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         const auto blit = !frame->original_aspect && Ps4RtGraphics::StretchWindow(graphics.display_mode, graphics.window_stretch)
             ? MakeImageBlitStretch(frame->width, frame->height, extent.width, extent.height)
             : MakeImageBlitFit(frame->width, frame->height, extent.width, extent.height);
-        cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
-                         vk::ImageLayout::eTransferDstOptimal,
-                         blit,
-                         vk::Filter::eLinear);
+        if(!frame->force_transition_black)
+            cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
+                             vk::ImageLayout::eTransferDstOptimal,blit,vk::Filter::eLinear);
         
         
         // ps4rt: the settings menu / FPS counter over the frame, at display resolution.
-        const bool overlay = Ps4RtOverlay::Visible() || frame->title_screen;
+        const bool overlay = !frame->force_transition_black &&
+            (Ps4RtOverlay::Visible() || frame->title_screen);
         const std::array post_barriers{
             vk::ImageMemoryBarrier{
                 .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
@@ -870,7 +1029,11 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // Present to swapchain.
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
-        if (!swapchain.Present() && window.GetWidth() != 0 && window.GetHeight() != 0) {
+        const bool queued=swapchain.Present();
+        if (queued && !is_reusing_frame && is_game_frame && frame->black_portal_ticket &&
+            Ps4RtPortalFade::requested.load(std::memory_order_acquire)==frame->black_portal_ticket)
+            Ps4RtPortalFade::acknowledged.store(frame->black_portal_ticket,std::memory_order_release);
+        if (!queued && window.GetWidth() != 0 && window.GetHeight() != 0) {
             swapchain.Recreate(window.GetWidth(), window.GetHeight());
         }
     }
@@ -879,6 +1042,25 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     free_frame();
     if (!is_reusing_frame && is_game_frame) {
         DebugState.IncFlipFrameNum();
+        // No per-frame buffer in stream mode; aggregate only unique game presents.
+        const bool stream=So5StreamEvents::Enabled();
+        if(stream) {
+            using StreamClock=std::chrono::steady_clock;
+            static auto anchor=StreamClock::now(), previous=anchor;
+            static unsigned count{},worst{},stalls{};
+            const auto time=StreamClock::now();
+            const auto gap=std::chrono::duration_cast<std::chrono::milliseconds>(time-previous).count();
+            const auto span=std::chrono::duration_cast<std::chrono::milliseconds>(time-anchor).count();
+            previous=time;++count;
+            const auto safe_gap=static_cast<unsigned>(std::clamp<long long>(gap,0,0xffffffffLL));
+            worst=std::max(worst,safe_gap);
+            if(gap>=100)++stalls;
+            if(span>=30000){
+                const auto ms=static_cast<unsigned>(std::clamp<long long>(span,0,0xffffffffLL));
+                So5StreamEvents::Submit({"perf",{count,ms,worst,stalls,0,0}});
+                count=worst=stalls=0;anchor=time;
+            }
+        }
     }
     if (capture_performance) {
         measure(timing.retire_ns);

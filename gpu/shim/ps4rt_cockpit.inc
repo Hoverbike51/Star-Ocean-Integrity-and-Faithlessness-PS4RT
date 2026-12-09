@@ -47,12 +47,17 @@ void CockpitHudPresets() {
     if(!Ps4RtHud::Active()) return;
     static std::unique_ptr<So5Hud::PresetLibrary> library;
     static std::string selection;
-    if(!library) {
+    static auto library_aspect=So5Hud::Aspect::Standard;
+    const int output=Ps4RtUltrawide::live_available?Ps4RtSettings::Get().output_res.load():
+        Ps4RtUltrawide::session_output.load();
+    const auto size=Ps4RtUltrawide::live_available?
+        Ps4RtUltrawide::PublishedUiSize(Ps4RtUltrawide::Content(output)):Ps4RtUltrawide::Content(output);
+    const auto aspect=So5Hud::OutputAspect(size.width,size.height);
+    if(!library || (library_aspect!=aspect && !library->Snapshot().busy)) {
         const char* config=std::getenv("PS4RT_CONFIG");
         if(!config||!*config) return;
-        const int output=Ps4RtUltrawide::session_output.load();
-        const auto size=Ps4RtUltrawide::Content(output);
-        const auto aspect=So5Hud::OutputAspect(size.width,size.height);
+        library_aspect=aspect;
+        selection.clear();
         library=std::make_unique<So5Hud::PresetLibrary>(std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(config))).parent_path(),aspect);
         library->Refresh();
     }
@@ -104,18 +109,23 @@ void CockpitDisplay() {
     ImGui::TableNextColumn();
     const char* modes[]={Tr(L"Windowed",L"Fenêtré"),Tr(L"Borderless",L"Sans bordure"),Tr(L"Fullscreen",L"Plein écran")};
     CockpitField(Tr(L"Display mode",L"Mode d’affichage"),s.display_mode,modes,nullptr,3);
-    const auto supported=Ps4RtUltrawide::SessionModes(s.display_mode==Ps4RtGraphics::Windowed?s.display_window_modes.load():s.display_fullscreen_modes.load());
+    const bool windowed=s.display_mode==Ps4RtGraphics::Windowed;
+    const auto monitor_modes=windowed?s.display_window_modes.load():s.display_fullscreen_modes.load();
     const char* aspects[Ps4RtOutput::AspectCount]{}; int aspect_values[Ps4RtOutput::AspectCount]{},aspect_count=0;
-    for(int aspect=0;aspect<Ps4RtOutput::AspectCount;++aspect) if(Ps4RtOutput::Filter(supported,aspect)) {
+    for(int aspect=0;aspect<Ps4RtOutput::AspectCount;++aspect) if(Ps4RtUltrawide::OutputModes(monitor_modes,windowed,aspect)) {
         aspects[aspect_count]=aspect==0?Tr(L"All",L"Tous"):Ps4RtOutput::AspectNames[aspect];
         aspect_values[aspect_count++]=aspect;
     }
     if(aspect_count) CockpitField(Tr(L"Aspect ratio",L"Format d’image"),s.output_aspect,aspects,aspect_values,aspect_count);
-    if(!Ps4RtOutput::Filter(supported,s.output_aspect)) s.output_aspect=Ps4RtOutput::All;
-    const int selected=Ps4RtOutput::Select(s.output_res,supported,s.output_aspect);
+    auto supported=Ps4RtUltrawide::OutputModes(monitor_modes,windowed,s.output_aspect);
+    if(!supported) {
+        s.output_aspect=Ps4RtOutput::All;
+        supported=Ps4RtUltrawide::OutputModes(monitor_modes,windowed,Ps4RtOutput::All);
+    }
+    const int selected=Ps4RtOutput::Select(s.output_res,supported);
     if(selected>=0 && selected!=s.output_res) {s.output_res=selected; dirty=true;}
     const char* sizes[Ps4RtOutput::Count]{}; int values[Ps4RtOutput::Count]{},count=0;
-    for(int index:Ps4RtOutput::Order) if(Ps4RtOutput::Filter(supported,s.output_aspect)&(1ull<<index)) {
+    for(int index:Ps4RtOutput::Order) if(supported&(1ull<<index)) {
         sizes[count]=Ps4RtOutput::Names[index]; values[count++]=index;
     }
     if(count) CockpitField(Tr(L"Output resolution",L"Résolution de sortie"),s.output_res,sizes,values,count);
@@ -146,7 +156,13 @@ void CockpitDisplay() {
     ImGui::Dummy(ImVec2(width,height));ImGui::Spacing();
     ImGui::TextWrapped("%s",Tr(L"Output resolution",L"Résolution de sortie"));
     ImGui::Text("%d × %d",surface.width,surface.height);
-    if(Ps4RtUltrawide::Enabled()) ImGui::TextWrapped("%s",Tr(
+    if(windowed && s.output_aspect==Ps4RtOutput::All && Ps4RtUltrawide::live_available) ImGui::TextWrapped("%s",Tr(
+        L"Close the Cockpit to apply the selected 3D aspect.",
+        L"Fermez le Cockpit pour appliquer le format 3D choisi."));
+    else if(windowed && s.output_aspect==Ps4RtOutput::All) ImGui::TextWrapped("%s",Tr(
+        L"All monitor sizes are available. The 3D camera keeps its startup aspect ratio.",
+        L"Toutes les tailles compatibles sont disponibles. La camera 3D garde son format de depart."));
+    else if(Ps4RtUltrawide::Enabled()) ImGui::TextWrapped("%s",Tr(
         L"Custom 3D aspect: restart to change ratio. Menus and videos retain their proportions.",
         L"Format 3D personnalisé : redémarrez pour changer de ratio. Menus et vidéos conservent leurs proportions."));
     ImGui::EndTable();
@@ -157,7 +173,7 @@ void CockpitImage() {
     if(!BeginRows("##image-live")) return;
     const char* providers[]={Tr(L"Disabled",L"Désactivé"),"AMD FSR 3.1.5","AMD FSR 4 v7 (INT8)","AMD FSR 4.1.2","DLSS"};
     const int values[]={Ps4RtSettings::UpscalerOff,Ps4RtSettings::UpscalerFsr3,Ps4RtSettings::UpscalerFsr4,Ps4RtSettings::UpscalerFsrSdk24,Ps4RtSettings::UpscalerDlss};
-    const bool temporal=Ps4RtOutput::TemporalAllowed(s.output_res);
+    const bool temporal=Ps4RtUltrawide::TemporalAllowed(s.output_res);
     const bool available[]={true,temporal&&s.fsr3_available,temporal&&s.fsr4_supported,temporal&&s.fsr_sdk24_supported,temporal&&s.dlss_supported};
     std::atomic<int> provider{s.upscaler.load()};
     Row(Tr(L"Upscaling",L"Reconstruction"));
@@ -487,8 +503,8 @@ void CockpitTweaks() {
         } else {
             ImGui::TextWrapped("%s",Tr(L"Exploration leader unavailable in the current scene.",L"Changement de leader indisponible dans la scène actuelle."));
         }
-        ImGui::TextWrapped("%s",Tr(L"During exploration, use D-pad left/right or O/P to change leader. Your choice is saved and restored after loading or battle. Menu choices apply after Resume.",
-            L"En exploration, utilisez la croix gauche/droite ou O/P pour changer de leader. Votre choix est mémorisé et restauré après un chargement ou un combat. Un choix dans ce menu s’applique après Reprendre."));
+        ImGui::TextWrapped("%s",Tr(L"Your exploration choice is saved. The game returns control to Fidel at area transitions to prevent issues.\nYou can choose a different leader again after the transition. Menu choices apply after Resume.",
+            L"Votre choix de leader en exploration est mémorisé. Le jeu redonne le contrôle à Fidel lors des changements de zone pour éviter les bugs.\nVous pouvez choisir à nouveau un autre leader après la transition. Les choix du menu s’appliquent en reprenant le jeu."));
           ImGui::Spacing();
           ImGui::TextWrapped("%s",Tr(L"After changing leader, move clear of a zone entrance before using it. Story transitions remain unchanged.",
               L"Après un changement de leader, éloignez-vous de l’entrée d’une zone avant de la franchir. Les transitions du scénario restent inchangées."));

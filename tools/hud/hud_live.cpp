@@ -132,8 +132,8 @@ void RemoveInstalledLayout(const std::filesystem::path& prepared) {
 struct LiveServer::Impl {
     std::filesystem::path prepared;LiveState& state;Preset baseline;std::string session=LiveToken(),owner;
     std::uint64_t revision=0;ULONGLONG deadline=0;Handle stop{CreateEventW(nullptr,TRUE,FALSE,nullptr)},pipe;
-    PSECURITY_DESCRIPTOR security=nullptr;std::thread worker;std::function<std::string()> health;
-    Impl(const std::filesystem::path& p,LiveState& s,const Preset& base,std::function<std::string()> report):prepared(p),state(s),baseline(base),health(std::move(report)) {
+    PSECURITY_DESCRIPTOR security=nullptr;std::thread worker;std::function<std::string()> health;std::function<Aspect()> current_aspect;
+    Impl(const std::filesystem::path& p,LiveState& s,const Preset& base,std::function<std::string()> report,std::function<Aspect()> aspect):prepared(p),state(s),baseline(base),health(std::move(report)),current_aspect(std::move(aspect)) {
         const auto acl=L"D:P(A;;GA;;;"+Sid()+L")";
         if(!stop.h||!ConvertStringSecurityDescriptorToSecurityDescriptorW(acl.c_str(),SDDL_REVISION_1,&security,nullptr))Fail("Cannot secure the live channel.");
         SECURITY_ATTRIBUTES attributes{sizeof attributes,security,FALSE};
@@ -145,7 +145,8 @@ struct LiveServer::Impl {
     ~Impl(){SetEvent(stop.h);CancelIoEx(pipe.h,nullptr);if(worker.joinable())worker.join();if(security)LocalFree(security);}
     void Expire() {if(!owner.empty()&&GetTickCount64()>deadline){state.Queue(baseline,++revision);owner.clear();}}
     LiveReply Process(const LiveRequest& r) {
-        LiveReply reply{session,std::string(AspectName(baseline.aspect)),"Connected.",true,revision,state.Applied()};
+        const auto actual=current_aspect?current_aspect():baseline.aspect;
+        LiveReply reply{session,std::string(AspectName(actual)),"Connected.",true,revision,state.Applied()};
         try {
             if(r.action=="hello") {if(!r.session.empty()||!r.layout.empty())Fail("Invalid live handshake.");if(health)reply.message=health();return reply;}
             if(r.session!=session)Fail("The game session changed. Reconnect live preview.");
@@ -155,12 +156,12 @@ struct LiveServer::Impl {
                 if(!r.layout.empty())Fail("Invalid cancellation.");state.Queue(baseline,++revision);owner.clear();reply.message="Restoring the applied layout.";
             }else if(r.action=="restore") {
                 if(!r.layout.empty())Fail("Invalid original-layout restoration.");
-                auto original=Base(baseline.aspect);original.reference_width=baseline.reference_width;original.reference_height=baseline.reference_height;
+                auto original=Base(actual);
                 RemoveInstalledLayout(prepared);baseline=std::move(original);
                 state.Queue(baseline,++revision);owner.clear();
                 reply.message="Original 16:9 HUD restored; custom preset disabled. The previous preset was backed up.";
             }else if(r.action=="preview"||r.action=="apply") {
-                auto p=Parse(r.layout);if(!RuntimeCompatible(p,baseline.aspect))Fail("Aspect mismatch or unbound HUD changes. Changing aspect requires a game restart.");
+                auto p=Parse(r.layout);if(!RuntimeCompatible(p,actual))Fail("The preset does not match the current aspect or contains unbound HUD changes.");
                 if(r.action=="apply") {Save(prepared/L"hud-layout.json",p);baseline=p;owner.clear();reply.message="Layout saved; applying on the next game frame.";}
                 else {owner=r.owner;deadline=GetTickCount64()+Lease;reply.message="Preview queued for the next game frame.";}
                 state.Queue(p,++revision,r.force_groups);
@@ -187,7 +188,7 @@ struct LiveServer::Impl {
         if(!owner.empty())state.Queue(baseline,++revision);
     }
 };
-LiveServer::LiveServer(const std::filesystem::path& p,LiveState& s,const Preset& base,std::function<std::string()> report):impl(std::make_unique<Impl>(p,s,base,std::move(report))){}
+LiveServer::LiveServer(const std::filesystem::path& p,LiveState& s,const Preset& base,std::function<std::string()> report,std::function<Aspect()> aspect):impl(std::make_unique<Impl>(p,s,base,std::move(report),std::move(aspect))){}
 LiveServer::~LiveServer()=default;
 LiveClient::LiveClient(std::filesystem::path p):prepared(std::move(p)),owner(LiveToken()),stop(CreateEventW(nullptr,TRUE,FALSE,nullptr)) {
     if(!stop)Fail("Cannot create the live worker.");worker=std::thread([this]{Run();});

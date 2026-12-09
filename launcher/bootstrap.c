@@ -2,10 +2,12 @@
 #define UNICODE
 #define _UNICODE
 #include <windows.h>
+#include "bootstrap_dialog.h"
 
 static WCHAR root[32768], executable[32768], message[65536];
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int show) {
-    (void)instance; (void)previous; (void)show;
+    (void)previous; (void)show;
+    if(lstrcmpW(arguments,L"--popup-self-test")==0)return bootstrap_popup_self_test(instance);
     DWORD length=GetModuleFileNameW(NULL,root,32768);
     if (!length || length>=32768) return ERROR_FILENAME_EXCED_RANGE;
     while (length && root[length-1]!=L'\\' && root[length-1]!=L'/') --length;
@@ -28,7 +30,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR arguments, int
         /* Windows supplies the localized error text; include the exact missing/failed path. */
         FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM|FORMAT_MESSAGE_IGNORE_INSERTS,NULL,error,0,message,32000,NULL);
         lstrcatW(message,L"\n"); lstrcatW(message,executable);
-        MessageBoxW(NULL,message,L"Star Ocean 5 Launcher",MB_OK|MB_ICONERROR);
+        bootstrap_show_error(instance,message);
         return (int)error;
     }
     CloseHandle(process.hThread);

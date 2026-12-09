@@ -1,30 +1,52 @@
-// Shared operation panels. The updater/extractor still owns progress and cancellation.
+// Shared Essentiel panels. Operations retain ownership of progress and cancellation.
 void draw_operation_modal(Graphics& g, REAL width, REAL height) {
     app.hits.clear();
     hit(HitModalBackdrop, 0, 0, width, height);
     SolidBrush veil(Color(205, 0, 5, 12));
     g.FillRectangle(&veil, 0.f, 0.f, width, height);
     const bool pkg = app.modal_style == ModalStyle::Pkg;
+    const bool generic = app.modal_style == ModalStyle::Essential;
     const bool offer = app.modal_action == ModalAction::UpdateOffer;
     const bool confirm = app.modal_action == ModalAction::ConfirmExtraction;
     const bool extracting = app.extraction_active && app.modal_action == ModalAction::CancelExtraction;
     const bool updating = app.modal_action == ModalAction::UpdateProgress;
-    const bool progress = extracting || updating;
+    const bool checking = app.modal_action == ModalAction::UpdateCheck;
+    const bool progress = extracting || updating || checking;
     const bool success = app.modal_style == ModalStyle::UpdateSuccess;
     const REAL pw = std::min<REAL>(840, width - 64);
+    std::array<REAL,3> action_widths{180,180,220}; // Secondary, tertiary, primary.
+    bool stacked_actions = false;
+    int action_count = 1 + int(!app.modal_secondary.empty()) + int(!app.modal_tertiary.empty());
+    if (generic) {
+        auto key = std::tuple{app.launcher_language,app.modal_secondary,app.modal_tertiary,app.modal_primary,pw};
+        static decltype(key) previous_key;
+        static std::array<REAL,3> cached_widths;
+        static bool ready = false, cached_stacked = false;
+        if (!ready || key != previous_key) {
+            cached_widths = {app.modal_secondary.empty()?0:action_width(g,app.modal_secondary),
+                             app.modal_tertiary.empty()?0:action_width(g,app.modal_tertiary),
+                             action_width(g,app.modal_primary)};
+            cached_stacked = cached_widths[0]+cached_widths[1]+cached_widths[2]+12*(action_count-1) > pw-64;
+            previous_key=key; ready=true;
+        }
+        action_widths=cached_widths; stacked_actions=cached_stacked;
+    }
+    const REAL footer_height = generic && stacked_actions ? action_count*46+(action_count-1)*10+42 : 88;
+    const REAL body_width = pw - (generic ? 96 : 64);
     // Cache text measurement by content/language/width; counters do not resize the panel.
     static std::wstring measured_body, measured_language;
     static REAL measured_width = 0, measured_height = 0;
-    if (measured_body != app.modal_body || measured_language != app.launcher_language || measured_width != pw) {
+    if (measured_body != app.modal_body || measured_language != app.launcher_language || measured_width != body_width) {
         RectF bounds;
         g.MeasureString(app.modal_body.c_str(), -1, cached_font(app.modal_body, 15, FontStyleRegular),
-                        RectF(0, 0, pw - 64, 2000), &bounds);
+                        RectF(0, 0, body_width, 2000), &bounds);
         measured_body = app.modal_body; measured_language = app.launcher_language;
-        measured_width = pw; measured_height = bounds.Height + 12;
+        measured_width = body_width; measured_height = bounds.Height + 12;
     }
     const REAL ph = confirm ? 490 : extracting ? 540 : offer ?
-                    (app.update_release && app.update_release->experimental ? 454 : 430) : updating ? 408 :
-                    success ? 416 : std::clamp<REAL>(measured_height + (pkg ? 260 : 210), pkg ? 350 : 310, height - 56);
+                    (app.update_release && app.update_release->experimental ? 454 : 430) : (updating || checking) ? 408 :
+                    success ? 416 : generic ? std::clamp<REAL>(measured_height+147+footer_height, 222+footer_height, height-56) :
+                    std::clamp<REAL>(measured_height + (pkg ? 260 : 210), pkg ? 350 : 310, height - 56);
     const REAL x = (width - pw) / 2, y = (height - ph) / 2;
     app.modal_bounds = {LONG(std::floor((x - 3) * app.ui_scale)), LONG(std::floor((y - 3) * app.ui_scale)),
                         LONG(std::ceil((x + pw + 3) * app.ui_scale)), LONG(std::ceil((y + ph + 3) * app.ui_scale))};
@@ -41,20 +63,34 @@ void draw_operation_modal(Graphics& g, REAL width, REAL height) {
     rounded(g, RectF(x, y, pw, ph), 18, panel);
     SolidBrush icon_bg(Color(255, 13, 47, 63));
     rounded(g, RectF(x + 28, y + 24, 44, 44), 12, icon_bg);
-    Pen icon(success ? green : cyan, 2);
+    const bool closing = generic && (app.modal_action == ModalAction::CloseIdle || app.modal_action == ModalAction::CloseGame || app.modal_action == ModalAction::ForceCloseGame);
+    const bool warning = generic && (app.modal_action == ModalAction::CloseGame || app.modal_action == ModalAction::ForceCloseGame || app.modal_action == ModalAction::ClearCache || app.modal_action == ModalAction::ForceFsr3);
+    Pen icon(warning ? Color(255,255,204,123) : success ? green : cyan, 2);
     const REAL cx = x + 50, cy = y + 45;
-    if (success) {
+    if (closing) {
+        g.DrawArc(&icon,RectF(cx-11,cy-11,22,22),-50,280);
+        g.DrawLine(&icon,cx,cy-14,cx,cy-1);
+    } else if (success) {
         g.DrawLine(&icon, cx - 10, cy, cx - 3, cy + 7);
         g.DrawLine(&icon, cx - 3, cy + 7, cx + 11, cy - 8);
-    } else {
+    } else if (progress || offer || confirm) {
         g.DrawLine(&icon, cx, cy - 11, cx, cy + 5);
         g.DrawLine(&icon, cx - 6, cy, cx, cy + 6);
         g.DrawLine(&icon, cx + 6, cy, cx, cy + 6);
         g.DrawLine(&icon, cx - 11, cy + 11, cx + 11, cy + 11);
+    } else if (warning) {
+        g.DrawLine(&icon,cx,cy-13,cx-13,cy+11);
+        g.DrawLine(&icon,cx-13,cy+11,cx+13,cy+11);
+        g.DrawLine(&icon,cx+13,cy+11,cx,cy-13);
+        g.DrawLine(&icon,cx,cy-4,cx,cy+3);
+        g.DrawLine(&icon,cx,cy+6,cx,cy+8);
+    } else {
+        g.DrawEllipse(&icon,RectF(cx-12,cy-12,24,24));
+        text(g,L"i",cx-12,cy-17,24,34,16,cyan,FontStyleBold,StringAlignmentCenter);
     }
-    text(g, pkg ? loc(L"Extraction du PKG", L"PKG extraction") : update_dialog_title(),
+    text(g, generic ? app.modal_title : pkg ? loc(L"Extraction du PKG", L"PKG extraction") : update_dialog_title(),
          x + 86, y + 24, pw - 164, 44, 20, white, FontStyleBold);
-    if (!progress) button(g, app.modal_secondary.empty() ? HitModalPrimary : HitModalSecondary,
+    if (!progress || checking) button(g, app.modal_secondary.empty() ? HitModalPrimary : HitModalSecondary,
                           L"×", x + pw - 62, y + 27, 34, 36);
     SolidBrush divider(Color(65, 82, 207, 244)), field(Color(255, 12, 38, 54));
     g.FillRectangle(&divider, RectF(x + 28, y + 85, pw - 56, 1));
@@ -96,8 +132,12 @@ void draw_operation_modal(Graphics& g, REAL width, REAL height) {
             text(g, loc(L"Choisissez où extraire les fichiers du jeu.", L"Choose where the game files will be extracted."),
                  x + 32, y + 355, pw - 64, 30, 13, muted);
         }
-    } else {
-        if (pkg) {
+    } else if (!progress) {
+        if (generic) {
+            const REAL card_height=ph-footer_height-123;
+            rounded(g,RectF(x+32,y+107,pw-64,card_height),10,field);
+            paragraph(g,app.modal_body,x+48,y+119,pw-96,card_height-24,15,muted);
+        } else if (pkg) {
             text(g, app.modal_title, x + 32, y + 101, pw - 64, 34, 20, white, FontStyleBold);
             paragraph(g, app.modal_body, x + 32, y + 145, pw - 64, ph - 245, 15, muted);
         } else paragraph(g, app.modal_body, x + 32, y + 107, pw - 64, ph - 212, 15, muted);
@@ -106,7 +146,11 @@ void draw_operation_modal(Graphics& g, REAL width, REAL height) {
         std::uint64_t done = 0, total = 0;
         bool cancel_enabled = true;
         std::wstring detail;
-        if (updating) {
+        if (checking) {
+            detail=loc(L"Vérification en cours…",L"Checking for updates…");
+            cancel_enabled=!app.update_cancel;
+            paragraph(g,app.modal_body,x+32,y+107,pw-64,110,15,muted);
+        } else if (updating) {
             const auto phase = app.update_phase.load();
             detail = app.update_cancel ? loc(L"Annulation…", L"Canceling…") :
                 phase == So5Update::Phase::Download ? loc(L"Téléchargement…", L"Downloading…") :
@@ -150,6 +194,20 @@ void draw_operation_modal(Graphics& g, REAL width, REAL height) {
         }
         g.FillRectangle(&divider, RectF(x + 32, y + ph - 88, pw - 64, 1));
         button(g, HitModalPrimary, app.modal_primary, x + pw - 270, y + ph - 67, 238, 46, false, cancel_enabled);
+        return;
+    }
+    if (generic) {
+        g.FillRectangle(&divider,RectF(x+32,y+ph-footer_height,pw-64,1));
+        REAL by=y+ph-footer_height+21;
+        if (stacked_actions) {
+            if (!app.modal_secondary.empty()) { button(g,HitModalSecondary,app.modal_secondary,x+32,by,pw-64,46); by+=56; }
+            if (!app.modal_tertiary.empty()) { button(g,HitModalTertiary,app.modal_tertiary,x+32,by,pw-64,46); by+=56; }
+            button(g,HitModalPrimary,app.modal_primary,x+32,by,pw-64,46,true);
+        } else {
+            if (!app.modal_secondary.empty()) button(g,HitModalSecondary,app.modal_secondary,x+32,by,action_widths[0],46);
+            if (!app.modal_tertiary.empty()) button(g,HitModalTertiary,app.modal_tertiary,x+pw-44-action_widths[1]-action_widths[2],by,action_widths[1],46);
+            button(g,HitModalPrimary,app.modal_primary,x+pw-32-action_widths[2],by,action_widths[2],46,true);
+        }
         return;
     }
     g.FillRectangle(&divider, RectF(x + 32, y + ph - 88, pw - 64, 1));

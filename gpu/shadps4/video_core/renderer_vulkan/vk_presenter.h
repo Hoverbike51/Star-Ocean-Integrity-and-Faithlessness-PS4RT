@@ -4,6 +4,7 @@
 #pragma once
 
 #include <deque>
+#include "ps4rt_portal_fade.h"
 
 
 #include <condition_variable>
@@ -41,6 +42,8 @@ struct Frame {
     bool title_screen{false};
     unsigned reconstruction_state{0}; ///< Successful provider/preset for this queued frame.
     bool original_aspect{false};
+    std::uint64_t black_portal_ticket=0;
+    bool force_transition_black=false;
     u8 id{};
     vk::Format format{}; ///< ps4rt: of `image` (screenshots)
 };
@@ -112,6 +115,21 @@ private:
     Frame* GetRenderFrame(bool original_aspect=false);
 
     void RecreateFrame(Frame* frame, u32 width, u32 height);
+    void RetainPortalPreview(vk::CommandBuffer cmdbuf,const Frame& frame);
+    void PrepareLookAhead(const Frame& frame,int output);
+    void ApplyLookAhead(vk::CommandBuffer cmdbuf,Frame& frame);
+    struct LookAheadSlot {Frame frame{};bool initialized=false;};
+    std::array<LookAheadSlot,Ps4RtPortalFade::LookAhead::Slots> lookahead_images{};
+    Ps4RtPortalFade::LookAhead lookahead{};
+    Ps4RtPortalFade::GuardedHandoff guarded_handoff{};
+    int lookahead_output=-1;
+    Frame portal_preview{};
+    bool portal_preview_valid=false;
+    int portal_preview_output=-1;
+    unsigned portal_preview_skip=0;
+    std::uint64_t portal_preview_ms=0;
+    Ps4RtPortalFade::Phase portal_fade{};
+    Ps4RtPortalFade::Continuity deferred_mask{};
 
     void SetExpectedGameSize(s32 width, s32 height);
 

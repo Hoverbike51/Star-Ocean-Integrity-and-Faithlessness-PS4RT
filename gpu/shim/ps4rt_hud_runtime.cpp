@@ -2,6 +2,7 @@
 #include "ps4rt_hud_runtime.h"
 #include "ps4rt_hud_hook.h"
 #include "ps4rt_ultrawide.h"
+#include "ps4rt_settings.h"
 #include "ps4rt_screen_mask.h"
 #include "hud_runtime_model.h"
 #include "hud_live.h"
@@ -132,7 +133,25 @@ std::atomic<bool> active=false;
 So5Hud::Preset preset;
 So5Hud::LiveState live_state;
 std::unique_ptr<So5Hud::LiveServer> live_server;
-double output_width=1920,output_height=1080;
+Ps4RtOutput::Size startup_ui_size{1920,1080};
+Ps4RtOutput::Size UiSize() {
+    return Ps4RtUltrawide::live_available?
+        Ps4RtUltrawide::PublishedUiSize(startup_ui_size):startup_ui_size;
+}
+const So5Hud::Preset& LayoutForOutput(const So5Hud::Preset& selected,Ps4RtOutput::Size size) {
+    const auto aspect=So5Hud::OutputAspect(size.width,size.height);
+    if(Ps4RtUltrawide::live_available && Ps4RtUltrawide::ExtraLiveAspectSize(size.width,size.height)) {
+        static const auto native=So5Hud::Base(So5Hud::Aspect::Standard);
+        return native; // no authored preset; preserve proportional foregrounds
+    }
+    if(!Ps4RtUltrawide::live_available || selected.aspect==aspect) return selected;
+    // Keep an installed custom layout intact; do not project its anchors onto
+    // an aspect for which it has no authored preset.
+    static const std::array neutral{So5Hud::Base(So5Hud::Aspect::Standard),
+        So5Hud::Base(So5Hud::Aspect::Wide),So5Hud::Base(So5Hud::Aspect::Superwide),
+        So5Hud::Base(So5Hud::Aspect::FourThree),So5Hud::Base(So5Hud::Aspect::SixteenTen)};
+    return neutral[std::size_t(aspect)];
+}
 std::array<std::atomic<const So5Hud::Identity*>,4096> handles{};
 std::vector<std::unique_ptr<const So5Hud::Identity>> identities;
 std::mutex load_mutex;
@@ -248,7 +267,9 @@ void DrawMinimapPass(void* owner,float alpha,MinimapDrawFn original,bool mask) {
     if(!Mapped(owner,0x714)||Field<std::uintptr_t>(owner,0)!=game_base+0x96fb68){original(owner,alpha);return;}
     ObserveMinimap(owner,-1);auto* frame=Field<void*>(owner,0x6c0);
     if(!Mapped(frame,0xe6)||!IsMinimapComposite(frame,Field<int>(frame,0x3c))){original(owner,alpha);return;}
-    auto snapshot=live_state.Current();const auto& layout=snapshot?snapshot->layout:preset;
+    auto snapshot=live_state.Current();
+    const auto [output_width,output_height]=UiSize();
+    const auto& layout=LayoutForOutput(snapshot?snapshot->layout:preset,{output_width,output_height});
     const auto affine=So5Hud::Transform({0,0,1,1},So5Hud::MinimapComposite,layout.groups[1],output_width,output_height);
     if(!affine){original(owner,alpha);return;}
     struct Restore {MinimapStreamScope old;~Restore(){minimap_stream=old;}} restore{minimap_stream};
@@ -314,7 +335,6 @@ bool FullBlackMask(void* object,int kind) {
     for(unsigned i=0;i<4;++i)if(Field<unsigned>(object,0x100+i*4)&0xffffff)return false;
     return true;
 }
-bool FullBlackBackdrop(void* object,int kind) {return std::abs(output_width/output_height-16./9)>.001&&FullBlackMask(object,kind);}
 int PS4_SYSV_ABI Load(void* controller,const void* raw,unsigned bytes,float f) {
     const So5Hud::ResourceBinding* resource=nullptr;const So5Hud::NativeResource* native=nullptr;
     if(bytes<=1048576&&Mapped(raw,bytes)) {
@@ -456,10 +476,14 @@ void DrawObject(void* object,void* a,void* b,RenderFn original,int kind,std::uin
     thread_local std::shared_ptr<const So5Hud::LiveSnapshot> snapshot;
     const auto generation=live_state.Generation();
     if(generation!=seen_generation){snapshot=live_state.Current();seen_generation=generation;}
-    const auto& layout=snapshot?snapshot->layout:preset;
+    const auto [output_width,output_height]=UiSize();
+    const auto& selected=snapshot?snapshot->layout:preset;
+    const auto& layout=LayoutForOutput(selected,{output_width,output_height});
+    const bool matches=&layout==&selected;
+    const bool backdrop=FullBlackMask(object,kind);
     // Global native UI visibility leaves the verified loading mask intact.
     // It never changes GUI input/update state or the custom developer overlay.
-    if(!layout.groups[26].visible&&!FullBlackMask(object,kind))return;
+    if(!layout.groups[26].visible&&!backdrop)return;
     // Preserve the native hidden-object fast path during ordinary play.
     if(!Field<unsigned char>(object,0xe5)&&(!snapshot||!snapshot->force_groups)){original(object,a,b);return;}
     if(reinterpret_cast<std::uintptr_t>(object)==minimap_root.load(std::memory_order_relaxed))ObserveMinimapRoot(object,-2);
@@ -474,7 +498,6 @@ void DrawObject(void* object,void* a,void* b,RenderFn original,int kind,std::uin
     if(minimap_composite)identity=&minimap_identity;
     if(const auto* damage=DamageIdentity(object))identity=damage;
     if(const auto* subtitle=SubtitleIdentity(object))identity=subtitle;
-    const bool backdrop=FullBlackBackdrop(object,kind);
     if(backdrop) {
         const auto fill=So5Hud::BackgroundTransform(output_width,output_height);
         struct Restore {DrawScope old;~Restore(){draw_scope=old;}} restore{draw_scope};
@@ -519,24 +542,24 @@ void DrawObject(void* object,void* a,void* b,RenderFn original,int kind,std::uin
         }
     }
     if(!identity&&!attached){ObserveUnknown(object,a,b,original,caller);return;}
-    const auto& edits=snapshot?snapshot->elements:startup_elements;
+    static const std::vector<So5Hud::CompiledElement> no_edits;
+    const auto& edits=matches?(snapshot?snapshot->elements:startup_elements):no_edits;
     const auto* group_identity=identity&&identity->resource->group<So5Hud::GroupCount&&identity->Accepts({chain.data(),count})?identity:attached;
     if(identity&&So5Hud::IsPauseControls(*identity,{chain.data(),count}))group_identity=&pause_controls;
     static const So5Hud::Identity radial_background{.resource=&So5Hud::BattleMenuBackground};
     if(identity&&identity->resource->group==7&&std::find(chain.begin(),chain.begin()+count,So5Hud::NativeName("IMG_BGBLUE",handle))!=chain.begin()+count)group_identity=&radial_background;
     const bool grouped=group_identity!=nullptr;const auto group=grouped?group_identity->resource->group:So5Hud::GroupCount;
-    const bool force=grouped&&snapshot&&(snapshot->force_groups&(std::uint64_t{1}<<group))&&layout.groups[group].visible;
+    const bool force=grouped&&matches&&snapshot&&(snapshot->force_groups&(std::uint64_t{1}<<group))&&layout.groups[group].visible;
     ScopedVisibility visibility(object,group_identity,kind,force);
     if(!Field<unsigned char>(object,0xe5)){original(object,a,b);return;}
     const bool background=grouped&&So5Hud::IsBackgroundGroup(group);
-    So5Hud::Visual affine=backdrop?So5Hud::BackgroundTransform(output_width,output_height):
-        background?So5Hud::BackgroundTransform(layout,group,output_width,output_height):So5Hud::Visual{0,0,1,1};
+    So5Hud::Visual affine=background?So5Hud::BackgroundTransform(layout,group,output_width,output_height):So5Hud::Visual{0,0,1,1};
     if(grouped) {
         ++rendered[group];if(!layout.groups[group].visible)return;
         auto t=So5Hud::Transform(affine,*group_identity->resource,layout.groups[group],output_width,output_height);
         if(!t){++refused;original(object,a,b);return;}affine=*t;
     }
-    if(!grouped&&!backdrop&&(!identity->native||edits.empty())){ObserveUnknown(object,a,b,original,caller);return;}
+    if(!grouped&&(!identity->native||edits.empty())){ObserveUnknown(object,a,b,original,caller);return;}
     // Compose once, then transform emitted vertices for every native UI type.
     // Number, Div3, Win and Rect do not share the image component's field layout.
     // This path also scales glyph spacing, fixed borders and generated parts.
@@ -544,10 +567,9 @@ void DrawObject(void* object,void* a,void* b,RenderFn original,int kind,std::uin
     if(!next)return;
     // A neutral safety base is an exact native draw, not millions of needless
     // vertex copies. Do not inherit this fast path from an outer active scope.
-    if(!backdrop&&!draw_scope.enabled&&next->x==0&&next->y==0&&next->sx==1&&next->sy==1){
+    if(!draw_scope.enabled&&next->x==0&&next->y==0&&next->sx==1&&next->sy==1){
         if(minimap_composite)ObserveUnknown(object,a,b,original,caller);else original(object,a,b);return;}
     if(!edits.empty())++element_draws;if(kind>=0)++specialized_draws;
-    if(backdrop)backdrop_draws.fetch_add(1,std::memory_order_relaxed);
     struct Restore {DrawScope old;~Restore(){draw_scope=old;}} restore{draw_scope};
     draw_scope={true,*next};if(minimap_composite)ObserveUnknown(object,a,b,original,caller);else original(object,a,b);
 }
@@ -599,7 +621,7 @@ void Initialize(std::span<unsigned char> image,std::string_view serial,std::stri
            !Signature(image,0x874848,{'%','s','_','%','0','9','d',0})||
            !Signature(image,0x206a10,{0x8b,0x8f,0x3c,0x01,0,0,0xb8,0x10,0x27,0,0,0xff,0xc1,0x0f,0x45,0xc1,0x89,0x87,0x3c,0x01,0,0}))
             throw std::runtime_error("GUI loader/render/layout signatures do not match");
-        output_width=size.width;output_height=size.height;
+        startup_ui_size=size;
         // Guest threads have not started. Both trampolines exist before the
         // first guest call; failure restores all installed bytes.
         // All ten registered XML object types use these six draw implementations.
@@ -654,7 +676,7 @@ void Initialize(std::span<unsigned char> image,std::string_view serial,std::stri
             auto text=std::to_string(recognized.load())+" GUI resources matched; "+std::to_string(count)+" mapped draws.";
             const auto snapshot=live_state.Current();if(snapshot&&snapshot->force_groups)text+=" Dev hold: "+std::to_string(forced_draws.load())+" submitted draws; unloaded HUD unavailable.";
             return text;
-        });}
+        },[]{const auto size=UiSize();return So5Hud::OutputAspect(size.width,size.height);});}
         catch(const std::exception& e){std::printf("HUD layout: live channel unavailable (%s); startup layout remains active\n",e.what());}
         std::printf("HUD layout: test layout '%s', %.*s; live same-aspect updates; native GUI and scoped minimap streams enabled\n",preset.name.c_str(),int(So5Hud::AspectName(aspect).size()),So5Hud::AspectName(aspect).data());
     }catch(const std::exception& e){std::printf("HUD layout: layout refused (%s); original HUD retained\n",e.what());}
@@ -688,6 +710,7 @@ void Report() {
         std::printf("HUD layout: %.*s rendered=%llu\n",int(So5Hud::Specs[n].id.size()),So5Hud::Specs[n].id.data(),static_cast<unsigned long long>(count));
     std::printf("HUD layout: locked chest billboard updates=%llu, hidden=%llu\n",static_cast<unsigned long long>(locked_chest_observed.load()),static_cast<unsigned long long>(locked_chest_hidden.load()));
     unsigned samples=0;
+    const auto [output_width,output_height]=UiSize();
     std::ostringstream saved;saved<<std::setprecision(9)<<"{\"private\":true,\"title_id\":\"CUSA03219\",\"app_ver\":\"01.00\",\"output\":["<<output_width<<','<<output_height<<"],\"minimap_off\":"<<minimap_states[0].load()<<",\"minimap_on\":"<<minimap_states[1].load()<<",\"transformed_vertices\":"<<transformed_vertices.load()<<",\"rejected_vertex_ranges\":"<<vertex_rejected.load()<<",\"draws\":[";
     for(const auto& row:census)if(row.state.load(std::memory_order_acquire)==2){++samples;const auto& b=row.bounds;
         auto relative=[](std::uintptr_t address){return address>=game_base&&address-game_base<0xc00000?address-game_base:std::uintptr_t(0);};

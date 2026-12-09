@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest a quality-of-life improvement, modding feature, or platform addition.
+title: "[FEATURE] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the situation or limitation in the current Windows port.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Suggested behavior
+      description: Explain what would change for the player, and whether it should be optional.
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Examples or constraints (optional)
+      description: Include relevant versions or screenshots. Do not upload game files or private data.

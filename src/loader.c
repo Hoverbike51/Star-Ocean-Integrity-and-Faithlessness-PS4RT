@@ -288,8 +288,8 @@ static int cpu_supported(char *missing, size_t size) {
     if (check && !strcmp(check, "0")) return 1;
     const CpuFeatureWords words = cpu_feature_words();
     if (cpu_missing_fatal(words, missing, size)) {
-        printf("STOP: this CPU lacks instruction sets the game's code uses: %s "
-               "(Intel Sandy Bridge 2011 or newer, or AMD FX or newer, is needed)\n", missing);
+        printf("STOP: required instruction sets are unavailable on this CPU/OS: %s "
+               "(AVX needs OS-enabled XMM/YMM state; some CPUs also need guest ISA rewrites)\n", missing);
         return 0;
     }
     cpu_missing_sets = cpu_missing_rewritable(words, missing, size);

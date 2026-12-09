@@ -6,6 +6,10 @@ static SIZE_T CountVirtualQuery(LPCVOID address,PMEMORY_BASIC_INFORMATION info,S
     ++windows_memory_queries;return ::VirtualQuery(address,info,length);
 }
 #define VirtualQuery CountVirtualQuery
+// Deterministic native-context settling; no real sleeps in regression fixtures.
+static ULONGLONG fixture_ticks=100000;
+static ULONGLONG FixtureTicks(){return fixture_ticks;}
+#define GetTickCount64 FixtureTicks
 #include "../gpu/shim/ps4rt_exploration_leader.cpp"
 #include <cassert>
 #include <thread>
@@ -28,6 +32,13 @@ void Map(std::vector<unsigned char>& value) {
 template<class T> void Store(std::uintptr_t object,std::size_t offset,T value) {
     assert(Readable(object+offset,sizeof value));
     std::memcpy(reinterpret_cast<void*>(object+offset),&value,sizeof value);
+}
+unsigned private_action_calls{};
+std::uint32_t private_action_native_leader{};
+void* PS4_SYSV_ABI NativePrivateActionRoot() {return reinterpret_cast<void*>(owner_address);}
+void PS4_SYSV_ABI NativePrivateActionEntry(void*) {
+    ++private_action_calls;
+    assert(Read(owner_address,0x186a0,private_action_native_leader));
 }
 void PS4_SYSV_ABI NativeUpdate(void* object,float delta) {
     assert(object==expected_manager && delta==expected_delta);++updates;
@@ -79,7 +90,7 @@ bool PS4_SYSV_ABI NativePortalFire(void*,int){++portal_fires;return true;}
 void Refresh() {next_inspection=0;Inspect();Update(expected_manager,expected_delta);}
 void ResetCurrent() {
     Ps4RtSettings::Get().exploration_leader_enabled=true;ClearPortalGuard();
-    follower_repair={};
+    follower_repair={};restore_window={};
     for(unsigned i=0;i<actors.size();++i)
         Store(reinterpret_cast<std::uintptr_t>(actors[i].data())+0x5b00,0x50,int(i==0?4:0));
     if(actors[0].size()>0x6000) {
@@ -109,6 +120,7 @@ int main() {
     using namespace Ps4RtCameraProbe;
     sig(FollowUpdateAddress,FollowSignature);sig(0x4fbdb0,LensSignature);sig(0x188e70,ManagerSignature);
     sig(UpdateAddress,UpdateSignature);sig(CollectAddress,CollectSignature);sig(ControlSwitchAddress,ControlSwitchSignature);
+    sig(0x1a0ce0,SceneTaskSignature);
     sig(0x29ae30,ReturnOwnerSignature);sig(0x29ba5d,ReturnContextSignature);sig(ReturnCallAddress,ReturnCallSignature);
     sig(FormationAddress,FormationSignature);sig(0x18f2d4,FormationGuardsSignature);sig(0x29f280,FollowMovementSignature);
     sig(0x18bf1b,FollowInitializationSignature);sig(0x25cdc0,FollowSetterSignature);
@@ -117,7 +129,7 @@ int main() {
     assert(Matches(image,"CUSA03219","01.00"));
     assert(!Matches(image,"CUSA00000","01.00") && !Matches(image,"CUSA03219","01.01"));
     assert(!Matches(image.first(100),"CUSA03219","01.00"));
-    for(auto at:{UpdateAddress,CollectAddress,ControlSwitchAddress,std::size_t(0x29ae30),std::size_t(0x29ba5d),ReturnCallAddress,PortalContactAddress,PortalFireAddress,std::size_t(0x1be70e),std::size_t(0x18bf1b),std::size_t(0x25cdc0),FormationAddress,std::size_t(0x18f2d4),std::size_t(0x29f280)}) {
+    for(auto at:{UpdateAddress,CollectAddress,ControlSwitchAddress,std::size_t(0x1a0ce0),std::size_t(0x29ae30),std::size_t(0x29ba5d),ReturnCallAddress,PortalContactAddress,PortalFireAddress,std::size_t(0x1be70e),std::size_t(0x18bf1b),std::size_t(0x25cdc0),FormationAddress,std::size_t(0x18f2d4),std::size_t(0x29f280)}) {
         memory[at]^=1;assert(!Matches(image,"CUSA03219","01.00"));memory[at]^=1;
     }
     Initialize(image,"CUSA03219","01.01");assert(!Available());
@@ -216,7 +228,8 @@ int main() {
     assert(changes==switched && suppressed_returns==101 && GetView().current==3);
     // Other callers still reach the native routine, including explicit story
     // switches. Their control change invalidates our exemption on the next tick.
-    NativeChange(expected_manager,48,42);Refresh();assert(selection_active && GetView().current==3);
+    NativeChange(expected_manager,48,42);Refresh();assert(!selection_active && GetView().current==0);
+    fixture_ticks+=RestoreSettleMs;Refresh();assert(!selection_active && GetView().current==0);
     assert(Request(2));Refresh();assert(selection_active);
     assert(Request(0));Refresh();assert(!selection_active && GetView().current==0);
     AutomaticReturn(expected_manager,42,44);assert(!selection_active);
@@ -291,6 +304,45 @@ int main() {
     ResetCurrent();assert(Request(3));Refresh();Refresh();
     assert(Read(fidel_general,0x2d8,movement) && movement==2);
     ResetCurrent();calls=formations;Refresh();assert(formations==calls); // Fidel remains player.
+    // Late-game trace: full party, correct actor target, native companion
+    // mode, idle movement, no destination, and the old stop bit still set.
+    ResetCurrent();
+    Store(ptr(party),0x54+0x21f80+6*4,std::int16_t(6));
+    Refresh(); // Publish the full roster before requesting the transfer.
+    assert(Request(3));Refresh();
+    Store(fidel,0x4608,std::uint32_t(48));
+    Store(fidel_general,0x170,std::uint32_t(0));
+    Store(fidel_general,0x1a0,static_cast<unsigned char>(1));
+    Store(fidel_general,0x2e4,static_cast<unsigned char>(0x80));
+    calls=formations;Refresh();
+    fixture_ticks+=RestoreSettleMs-1;Refresh();assert(formations==calls);
+    ++fixture_ticks;Refresh();assert(formations==calls+1);
+    unsigned char late_lock{},late_policy{};
+    assert(Read(fidel_general,0x1a0,late_lock) && late_lock==0);
+    assert(Read(fidel_general,0x2e4,late_policy) && late_policy==0x80);
+    assert(Read(fidel_general,0x2d8,movement) && movement==2);
+    assert(Read(fidel_general,0x170,follow) && follow==48);
+    for(int i=0;i<15;++i){fixture_ticks+=1000;Refresh();}
+    assert(formations==calls+1);
+    // If native initialization refuses, restore the original lock, preserve
+    // the other bytes and stop after the bounded retry budget.
+    ResetCurrent();assert(Request(3));Refresh();
+    Store(fidel,0x4608,std::uint32_t(48));
+    Store(fidel_general,0x170,std::uint32_t(0));
+    Store(fidel_general,0x1a0,static_cast<unsigned char>(1));
+    Store(fidel_general,0x1a1,static_cast<unsigned char>(0x24));
+    refuse_formation=true;calls=formations;
+    Refresh();fixture_ticks+=RestoreSettleMs;Refresh();
+    for(int i=0;i<6;++i){fixture_ticks+=1000;Refresh();}
+    assert(formations==calls+3);
+    assert(Read(fidel_general,0x1a0,late_lock) && late_lock==1);
+    assert(Read(fidel_general,0x1a1,late_lock) && late_lock==0x24);
+    refuse_formation=false;
+    Store(fidel_general,0x1a0,static_cast<unsigned char>(0));
+    Store(fidel_general,0x1a1,static_cast<unsigned char>(0));
+    Store(fidel_general,0x2e4,static_cast<unsigned char>(0));
+    Store(ptr(party),0x54+0x21f80+6*4,std::int16_t(-1));
+    ResetCurrent();
     // One mapped direction edge switches once, wraps in party order, skips
     // unavailable entries and never consumes/modifies native battle input.
     interested_until=0;
@@ -342,19 +394,25 @@ int main() {
     std::printf("Leader fixture: 1000 steady updates and returns, zero native queries/transfers; update mean %.6f ms, return mean %.6f ms\n",
         process_timing.ticks.load()*1000.0/frequency.QuadPart/process_timing.calls.load(),
         return_timing.ticks.load()*1000.0/frequency.QuadPart/return_timing.calls.load());
-    // Preference survives battle/script/loading, but invalid actors are never
-    // forced. Once free exploration resumes, reacquire and restore once.
-    Store(owner_address,0x1858c,unsigned(1));NativeChange(expected_manager,52,42);step();
-    assert(!selection_active && Ps4RtSettings::Get().exploration_leader==5);
-    count=changes;step();assert(changes==count);
-    Store(owner_address,0x1858c,unsigned(0));next_restore=0;step();assert(GetView().current==5 && changes==count+1);
-    NativeChange(expected_manager,52,42);
-    Store(ptr(party),0x54+0x21f80+5*4,std::int16_t(-1));next_restore=0;count=changes;step();
-    assert(changes==count && Ps4RtSettings::Get().exploration_leader==5);
-    Store(ptr(party),0x54+0x21f80+5*4,std::int16_t(5));step();assert(GetView().current==5 && changes==count+1);
-    // Model a newly loaded actor/root handle: the old lease is not reused.
-    NativeChange(expected_manager,52,42);Store(owner_address,0x70,int(1));count=changes;step();assert(changes==count);
-    Store(owner_address,0x70,int(0));next_restore=0;step();assert(GetView().current==5 && changes==count+1);
+    // Keep an actor already selected by the native game after combat.
+    Store(owner_address,0x1858c,unsigned(1));step();
+    assert(!selection_active && changes==count);
+    Store(owner_address,0x1858c,unsigned(0));next_restore=0;step();
+    fixture_ticks+=RestoreSettleMs;Refresh();
+    assert(GetView().current==5 && changes==count && selection_active);
+
+    // Scripted takeover to Fidel in the same or a new map never replays the
+    // stored preference. Manual selection is still available in exploration.
+    NativeChange(expected_manager,52,42);next_restore=0;count=changes;step();
+    fixture_ticks+=RestoreSettleMs+2000;Refresh();
+    assert(changes==count && GetView().current==0);
+    Store(owner_address,0x186a8,ptr(party));step();
+    fixture_ticks+=RestoreSettleMs+2000;Refresh();
+    assert(changes==count && GetView().current==0 && Ps4RtSettings::Get().exploration_leader==5);
+    assert(Request(1));Refresh();
+    assert(changes==count+1 && GetView().current==1);
+    Store(owner_address,0x186a8,ptr(scene));
+    ResetCurrent();assert(Request(5));Refresh();
     // Registry invalidation takes effect immediately: do not retain a host
     // readability cache across unmap/remap, and never read a gap/overflow.
     assert(!Readable(0,8) && !Readable(UINTPTR_MAX-3,8));
@@ -408,8 +466,98 @@ int main() {
     assert(Ps4RtSettings::Get().exploration_leader==preferred_before);
     AutomaticReturn(expected_manager,48,42);assert(changes==count+1);
     Ps4RtSettings::Get().exploration_leader_enabled=true;next_restore=0;step();
-    assert(GetView().current==preferred_before && changes==count+2);
+    assert(changes==count+1);
+    fixture_ticks+=RestoreSettleMs;step();
+    Refresh();assert(GetView().current==0 && changes==count+1);
     ResetCurrent();
+    // Mirror the verified native scene-task predicate, including phases that
+    // camera/roster readiness alone previously accepted. A queued choice must
+    // not survive one of these transient native tasks.
+    std::vector<unsigned char> scene_task(16);Map(scene_task);
+    for(unsigned phase=2;phase<=7;++phase) {
+        ResetCurrent();assert(Request(1));const auto before=changes;
+        Store(ptr(scene_task),8,phase);Store(base,0xb83aa8,ptr(scene_task));
+        Refresh();assert(!pending && GetView().result==Result::Refused && !GetView().ready && changes==before);
+        Store(base,0xb83aa8,std::uintptr_t(0));Refresh();assert(changes==before);
+    }
+    for(unsigned phase:{0u,1u,8u}) {
+        Store(ptr(scene_task),8,phase);Store(base,0xb83aa8,ptr(scene_task));
+        Refresh();assert(GetView().ready);
+    }
+    Store(base,0xb83aa8,std::uintptr_t(1));Refresh();assert(!GetView().ready);
+    Store(base,0xb83aa8,std::uintptr_t(0));
+    // Same actor/root handles can survive a map or roster transition. They do
+    // not make a stale queued selection valid in the new context.
+    for(bool roster:{false,true}) {
+        ResetCurrent();assert(Request(1));const auto before=changes;
+        if(roster)Store(ptr(party),0x54+0x21f80+5*4,std::int16_t(-1));
+        else Store(owner_address,0x186a8,ptr(scene)+8);
+        Refresh();assert(!pending && GetView().result==Result::Refused && changes==before);
+        Store(ptr(party),0x54+0x21f80+5*4,std::int16_t(5));
+        Store(owner_address,0x186a8,ptr(scene));
+    }
+    // A failed follow initialization remains bounded, but may be retried after
+    // an observed script lock is released. An old selected leader is a valid
+    // stale reference; an arbitrary third-party target is still protected.
+    ResetCurrent();assert(Request(3));Refresh();assert(Request(2));Refresh();
+    Store(fidel,0x4608,std::uint32_t(48));Store(fidel_general,0x2d8,int(0));
+    Store(fidel_general,0x170,std::uint32_t(48));
+    auto repair_calls=formations;Refresh();assert(formations==repair_calls+1);
+    assert(Read(fidel,0x4608,follow) && follow==46);
+    Store(fidel_general,0x2d8,int(0));refuse_formation=true;repair_calls=formations;
+    for(int attempt=0;attempt<5;++attempt){follower_repair.next_attempt=0;Refresh();}
+    assert(formations==repair_calls+3);
+    Store(fidel_general,0x1a0,static_cast<unsigned char>(1));Refresh();refuse_formation=false;
+    Store(fidel_general,0x1a0,static_cast<unsigned char>(0));Refresh();
+    assert(formations==repair_calls+4 && follower_repair.failures==0);
+    // Stable restoration is reset by ownership, roster/map changes, busy state
+    // and a clock rewind. It never delays an explicit valid manual request.
+    State stable;stable.root=1;stable.map=2;stable.actor=3;stable.handle=4;stable.party.fill(-1);
+    restore_window={};assert(!StableExploration(stable,true,1000));
+    assert(!StableExploration(stable,true,1000+RestoreSettleMs-1));
+    assert(StableExploration(stable,true,1000+RestoreSettleMs));
+    stable.map=9;assert(!StableExploration(stable,true,2000));
+    assert(!StableExploration(stable,false,3000));assert(!StableExploration(stable,true,4000));
+    assert(!StableExploration(stable,true,2000));
+    ResetCurrent();
+    // PA wrapper leaves the native call intact and makes a one-shot handoff
+    // before native cast preparation, never during ordinary exploration.
+    {
+        sig(PrivateActionCallAddress-30,PrivateActionCallSignature);
+        sig(PrivateActionTargetAddress,PrivateActionTargetSignature);
+        sig(PrivateActionRootAddress,PrivateActionRootSignature);
+        assert(MatchesPrivateAction(image) && !MatchesPrivateAction(image.first(64)));
+        for(auto at:{PrivateActionCallAddress,PrivateActionTargetAddress,PrivateActionRootAddress}) {
+            memory[at]^=1;assert(!MatchesPrivateAction(image));memory[at]^=1;
+        }
+        private_action_root=&NativePrivateActionRoot;
+        private_action_original=&NativePrivateActionEntry;
+        std::vector<unsigned char> pa(0x80);
+        Map(pa);
+        Store(ptr(pa),0x20,unsigned(1));
+        Store(ptr(pa),0x40,int(12));
+        auto before=changes;
+        PrivateActionEntry(pa.data());
+        assert(changes==before && private_action_calls==1 && private_action_native_leader==42);
+        assert(Request(3));Refresh();assert(GetView().current==3);
+        before=changes;
+        Update(expected_manager,1);
+        assert(changes==before);
+        Store(ptr(pa),0x20,unsigned(4));
+        PrivateActionEntry(pa.data());
+        assert(changes==before && private_action_calls==2 && private_action_native_leader==48);
+        Store(ptr(pa),0x20,unsigned(1));
+        Store(ptr(party),0x54+0x21f80,std::int16_t(-1));
+        PrivateActionEntry(pa.data());
+        assert(changes==before && private_action_calls==3 && private_action_native_leader==48);
+        Store(ptr(party),0x54+0x21f80,std::int16_t(0));
+        PrivateActionEntry(pa.data());
+        assert(changes==before+1 && private_action_calls==4 && private_action_native_leader==42);
+        PrivateActionEntry(pa.data());
+        assert(changes==before+1 && private_action_calls==5 && private_action_native_leader==42);
+        ResetCurrent();
+    }
+
     // Test the actual five-byte call redirect on an owned SysV fixture. Native
     // and custom calls share their target, but only the redirected call filters.
     auto* call_code=static_cast<unsigned char*>(VirtualAlloc(nullptr,4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));assert(call_code);

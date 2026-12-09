@@ -293,7 +293,7 @@ if (WIN32)
     add_executable(so5-bootstrap WIN32 ../launcher/bootstrap.c ../launcher/launcher.rc)
     set_target_properties(so5-bootstrap PROPERTIES OUTPUT_NAME "Star Ocean 5 Launcher"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bootstrap")
-    target_link_libraries(so5-bootstrap PRIVATE user32)
+    target_link_libraries(so5-bootstrap PRIVATE user32 gdi32)
     target_link_options(so5-bootstrap PRIVATE -municode -static)
 
     # Standalone native installer: no CLR, Python, shell, or application DLLs are needed
@@ -365,6 +365,10 @@ if (WIN32)
     target_compile_options(native-pkg-test PRIVATE -UNDEBUG)
     target_link_libraries(native-pkg-test PRIVATE hmv-pkg)
     add_test(NAME native-pkg COMMAND native-pkg-test)
+    add_executable(cpu-check-test EXCLUDE_FROM_ALL ../tests/test_cpu_check.c ../src/cpu_check.c)
+    target_include_directories(cpu-check-test PRIVATE ../src)
+    target_compile_options(cpu-check-test PRIVATE -UNDEBUG)
+    add_test(NAME cpu-check COMMAND cpu-check-test)
     add_executable(runtime-time-test EXCLUDE_FROM_ALL ../tests/test_runtime_time.c ../src/runtime_time.c ../src/compat_win.c)
     target_include_directories(runtime-time-test PRIVATE ../src)
     target_compile_options(runtime-time-test PRIVATE -UNDEBUG)
@@ -601,6 +605,13 @@ target_link_libraries(fast-forward-test PRIVATE PkgConfig::SDL3)
 add_test(NAME fast-forward COMMAND fast-forward-test)
 add_test(NAME fast-forward-conflicts COMMAND fast-forward-test conflict)
 
+add_executable(audio-recovery-test EXCLUDE_FROM_ALL ../tests/test_audio_recovery.c)
+target_include_directories(audio-recovery-test PRIVATE ..)
+target_compile_options(audio-recovery-test PRIVATE -UNDEBUG)
+target_link_libraries(audio-recovery-test PRIVATE PkgConfig::SDL3 -pthread)
+add_test(NAME audio-recovery COMMAND audio-recovery-test)
+set_tests_properties(audio-recovery PROPERTIES TIMEOUT 15)
+
 # The official SDK is optional at runtime; exercise its actual Vulkan dispatch separately.
 add_executable(fsr-sdk24-gpu-test EXCLUDE_FROM_ALL ../tests/test_fsr_sdk24_gpu.cpp ../tests/test_gpu_runtime_stubs.cpp)
 target_include_directories(fsr-sdk24-gpu-test PRIVATE shim shadps4 third_party/gcn/include)
@@ -619,6 +630,12 @@ add_executable(diagnostic-trace-test EXCLUDE_FROM_ALL ../tests/test_diagnostic_t
 target_compile_definitions(diagnostic-trace-test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(diagnostic-trace-test PRIVATE -UNDEBUG)
 add_test(NAME diagnostic-trace COMMAND diagnostic-trace-test)
+add_executable(thread-affinity-test EXCLUDE_FROM_ALL ../tests/test_thread_affinity.c ../src/compat_win.c)
+target_compile_definitions(thread-affinity-test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(thread-affinity-test PRIVATE -UNDEBUG)
+target_link_libraries(thread-affinity-test PRIVATE so5-diagnostic-trace bcrypt -pthread)
+add_test(NAME thread-affinity-standard COMMAND thread-affinity-test standard)
+add_test(NAME thread-affinity-windows COMMAND thread-affinity-test windows)
 set_tests_properties(diagnostic-trace PROPERTIES TIMEOUT 30)
 # Exercise the actual CSV/JSON writer without linking the renderer implementation.
 add_executable(performance-report-test EXCLUDE_FROM_ALL ../tests/test_performance_report.cpp)
@@ -629,7 +646,7 @@ target_compile_options(performance-report-test PRIVATE -UNDEBUG -ffunction-secti
 target_link_options(performance-report-test PRIVATE -Wl,--gc-sections)
 target_link_libraries(performance-report-test PRIVATE Vulkan::Headers fmt::fmt Boost::headers
     magic_enum::magic_enum tsl::robin_map GPUOpen::VulkanMemoryAllocator
-    PkgConfig::XXHASH PkgConfig::SDL3 PkgConfig::FFMPEG miniz::miniz Zydis::Zydis sirit)
+    PkgConfig::XXHASH PkgConfig::SDL3 PkgConfig::FFMPEG miniz::miniz Zydis::Zydis sirit so5-diagnostic-trace)
 add_test(NAME performance-report COMMAND performance-report-test "${CMAKE_CURRENT_BINARY_DIR}/diagnostic-test-reports")
 set_tests_properties(performance-report PROPERTIES TIMEOUT 30)
 # Some isolated runtime tests compile the C services directly, without ps4rtgpu.
@@ -663,7 +680,16 @@ target_compile_options(technical-overlay-test PRIVATE -UNDEBUG)
 add_test(NAME technical-overlay COMMAND technical-overlay-test "${CMAKE_CURRENT_BINARY_DIR}/technical-ui-reports")
 set_tests_properties(technical-overlay PROPERTIES TIMEOUT 90)
 if(TARGET ps4rt-launcher)
+    add_executable(stream-diagnostics-test EXCLUDE_FROM_ALL ../tests/test_stream_diagnostics.cpp)
+    target_link_libraries(stream-diagnostics-test PRIVATE miniz::miniz)
+    add_test(NAME stream-diagnostics COMMAND stream-diagnostics-test
+        "${CMAKE_CURRENT_BINARY_DIR}/stream-diagnostics-reports")
+    set_tests_properties(stream-diagnostics PROPERTIES TIMEOUT 20)
     add_test(NAME launcher-operation-ui COMMAND ps4rt-launcher --operation-ui-test
         "${CMAKE_CURRENT_BINARY_DIR}/operation-ui-reports" "${CMAKE_CURRENT_SOURCE_DIR}/..")
     set_tests_properties(launcher-operation-ui PROPERTIES TIMEOUT 90)
+endif()
+if(TARGET so5-bootstrap)
+    add_test(NAME bootstrap-essential-popup COMMAND so5-bootstrap --popup-self-test)
+    set_tests_properties(bootstrap-essential-popup PROPERTIES TIMEOUT 15 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()

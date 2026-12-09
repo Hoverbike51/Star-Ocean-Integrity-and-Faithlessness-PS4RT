@@ -1,0 +1,3 @@
+// English, French, Spanish, Portuguese, Brazilian Portuguese, Italian, German,
+// Russian, Simplified Chinese, Traditional Chinese, Korean, Japanese.
+M("Checking GitHub for a newer Windows release.","Recherche d’une nouvelle version Windows sur GitHub.","Buscando una nueva versión para Windows en GitHub.","A procurar uma nova versão para Windows no GitHub.","Buscando uma nova versão para Windows no GitHub.","Ricerca di una nuova versione per Windows su GitHub.","Auf GitHub wird nach einer neueren Windows-Version gesucht.","Поиск новой версии для Windows на GitHub.","正在 GitHub 上查找更新的 Windows 版本。","正在 GitHub 上尋找更新的 Windows 版本。","GitHub에서 새 Windows 버전을 확인하고 있습니다.","GitHubで新しいWindows版を確認しています。"),

@@ -8,7 +8,7 @@
 #include <thread>
 #include <xmmintrin.h>
 #ifdef _WIN32
-#include <process.h>
+#include <string>
 #include <windows.h>
 #endif
 
@@ -313,10 +313,40 @@ int run_child(const char *name) {
     if (tib->StackBase != base || tib->StackLimit != limit) return 5;
     return child_result ? 0 : 1;
 }
-void test_children(const char *self_path) {
+void test_children() {
+    // Use the real executable path, not argv[0]. Quote it in the command line
+    // as well, so the child sees --child as argv[1] even under a spaced path.
+    std::wstring self_path(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, self_path.data(), static_cast<DWORD>(self_path.size()));
+    if (!length || length >= self_path.size()) {
+        std::fputs("FAIL: could not resolve the test executable path\n", stderr);
+        ++failures;
+        return;
+    }
+    self_path.resize(length);
     for (const char *name : CHILD_CASES) {
-        intptr_t code = _spawnl(_P_WAIT, self_path, self_path, "--child", name, nullptr);
-        std::printf("%s %s (exit 0x%lx)\n", code == 0 ? "PASS" : code == 77 ? "SKIP" : "FAIL", name, (unsigned long)code);
+        std::wstring command = L"\"" + self_path + L"\" --child ";
+        command.append(name, name + std::strlen(name)); // fixed ASCII case names
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        if (!CreateProcessW(self_path.c_str(), command.data(), nullptr, nullptr, TRUE, 0,
+                            nullptr, nullptr, &startup, &process)) {
+            std::fprintf(stderr, "FAIL %s: CreateProcessW error %lu\n", name, GetLastError());
+            ++failures;
+            continue;
+        }
+        CloseHandle(process.hThread);
+        DWORD code{};
+        const bool finished = WaitForSingleObject(process.hProcess, INFINITE) == WAIT_OBJECT_0 &&
+                              GetExitCodeProcess(process.hProcess, &code);
+        CloseHandle(process.hProcess);
+        if (!finished) {
+            std::fprintf(stderr, "FAIL %s: could not read child exit status\n", name);
+            ++failures;
+            continue;
+        }
+        std::printf("%s %s (exit 0x%lx)\n", code == 0 ? "PASS" : code == 77 ? "SKIP" : "FAIL", name, code);
         if (code != 0 && code != 77) ++failures;
     }
 }
@@ -355,7 +385,7 @@ int main(int argc, char **argv) {
     step("cross-thread", test_cross_thread);
 #ifdef _WIN32
     step("veh-write-fault", test_veh_fault);
-    test_children(argv[0]);
+    test_children();
 #endif
     std::printf("%s\n", failures ? "FAILED" : "OK");
     return failures ? 1 : 0;

@@ -17,6 +17,7 @@ const CockpitTranslation kCockpit[] = {
 #include "localization_render.inc"
 #include "localization_shortcuts.inc"
 #include "localization_113.inc"
+#include "localization_114.inc"
 };
 #undef M
 struct Translation {

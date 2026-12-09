@@ -189,6 +189,24 @@ int main() {
             assert(std::filesystem::remove(entry.path()));
         }
     }
+    // The Studio channel must advertise the displayed aspect after a live switch.
+    {
+        const auto standard=Base(Aspect::Standard);LiveState dynamic;dynamic.Reset(standard);
+        std::atomic<Aspect> actual{Aspect::Standard};
+        LiveServer server(dir,dynamic,standard,{},[&]{return actual.load();});
+        const auto hello=Exchange(dir,{"",first_owner,"hello",""},nullptr);
+        assert(hello.accepted && hello.aspect=="16:9");
+        actual=Aspect::Wide;
+        const auto wide=Exchange(dir,{"",first_owner,"hello",""},nullptr);
+        assert(wide.accepted && wide.aspect=="21:9");
+        assert(!Exchange(dir,{hello.session,first_owner,"preview",Serialize(standard)},nullptr).accepted);
+        auto edited=Base(Aspect::Wide);edited.groups[1].scale=.8;
+        assert(Exchange(dir,{hello.session,first_owner,"preview",Serialize(edited)},nullptr).accepted);
+        assert(dynamic.Boundary() && dynamic.Current()->layout==edited);
+        assert(Exchange(dir,{hello.session,first_owner,"cancel",""},nullptr).accepted);
+        assert(dynamic.Boundary() && dynamic.Current()->layout==standard);
+        assert(!std::filesystem::exists(dir/"hud-layout.json"));
+    }
     const auto packet=Encode(LiveRequest{"session",first_owner,"hello",""});assert(DecodeRequest(packet).owner==first_owner);
     Reject([&]{DecodeRequest("{\"protocol\":1,\"protocol\":1,\"session\":\"\",\"owner\":\"x\",\"action\":\"hello\",\"layout\":\"\"}");});
     Reject([&]{DecodeRequest(std::string(65537,'x'));});

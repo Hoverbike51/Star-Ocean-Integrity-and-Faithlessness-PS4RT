@@ -32,6 +32,10 @@ int main(int argc,char**argv) {
     snap.threads[0].thread_id=123; snap.threads[0].phase=SO5_DIAG_CONDITION;
     snap.threads[0].calls[SO5_DIAG_CONDITION]=2;
     snap.usage.top_threads[0]={123,100,"Test \"thread\""};
+    so5_diag_set_thread_affinity(SO5_AFFINITY_WINDOWS);
     WriteReports({a,b});
+    std::ifstream report(directory / (stem + ".json"));
+    const std::string json((std::istreambuf_iterator<char>(report)),{});
+    assert(json.find("\"thread_affinity_mode\": \"windows-scheduler\"") != std::string::npos);
     stem="diagnostic-empty-windows-test"; stall_windows={}; WriteReports({a});
 }
