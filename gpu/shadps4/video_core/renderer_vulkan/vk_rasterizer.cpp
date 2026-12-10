@@ -40,12 +40,22 @@
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
 
+#include "so5_mod_texture_gpu.h"
+
 namespace Vulkan {
 
 // The projected scene overlay reuses native GUI vertex programs. Its vertices
 // already match the scene camera, so fitting them again as HUD misaligns the overlay.
 static bool UsesHudProjection(const GraphicsPipeline* pipeline, u32 scene_size) {
     return !scene_size || pipeline->GetStage(Shader::SwStage::Fragment).pgm_hash != 0x9c62b002ull;
+}
+
+// An explicit depth comparison already addresses the depth plane. Pool reuse can
+// leave an otherwise-live stencil association pointing to a different depth target.
+static VideoCore::ImageId ResolveStencilAssociation(VideoCore::TextureCache& cache,
+                                                     VideoCore::Image& image,
+                                                     bool depth_compare) {
+    return depth_compare ? VideoCore::ImageId{} : cache.GetAssociatedDepth(image);
 }
 
 static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
@@ -68,6 +78,11 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
       pipeline_cache{instance, scheduler, liverpool, buffer_cache.GetSparsePageShift()},
       host_markers_enabled{EmulatorSettings.IsVkHostMarkersEnabled()},
       guest_markers_enabled{EmulatorSettings.IsVkGuestMarkersEnabled()} {
+    const auto mods_root=So5TextureMods::RuntimeRoot();
+    if (So5TextureMods::Plain(So5TextureMods::StateDir(mods_root),true)) {
+        auto active=So5TextureMods::Active(So5TextureMods::Scan(mods_root));
+        if (!active.empty()) so5_hud_hd=std::make_unique<So5HudHd>(instance,scheduler,mods_root,std::move(active));
+    }
     // Before the rasterizer is bound: Liverpool enqueues buffers only once it sees it.
     draw_prep = std::make_unique<DrawPreparation>(pipeline_cache);
     scene_targets = std::make_unique<SceneTargets>(instance, scheduler, runtime, texture_cache);
@@ -95,7 +110,14 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     });
 }
 
-Rasterizer::~Rasterizer() = default;
+Rasterizer::~Rasterizer() {
+    if(so5_hud_hd) {
+        bind_helper.Join();
+        scheduler.Finish();
+        so5_hud_hd->Release();
+        so5_hud_hd.reset();
+    }
+}
 
 inline const AmdGpu::Regs& Rasterizer::Regs() const {
     return stage_regs ? *stage_regs : liverpool->regs;
@@ -1693,7 +1715,7 @@ bool Rasterizer::TexturesBindableOnHelper(const Shader::Info& stage,
         }
         VideoCore::ImageId image_id = entry.found_id;
         auto* image = &texture_cache.GetImage(image_id);
-        if (const auto depth_image_id = texture_cache.GetAssociatedDepth(*image)) {
+        if (const auto depth_image_id = ResolveStencilAssociation(texture_cache, *image, image_desc.is_depth)) {
             image_id = depth_image_id;
             image = &texture_cache.GetImage(image_id);
         }
@@ -2431,7 +2453,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     bool set_ok = set_slot != nullptr;
     // SampleSceneProxies: bindings that may read a reduced scene proxy instead of the native
     // image (normalized sampling only; see Shader::ImageResource::needs_native).
-    boost::container::small_vector<bool, 16> binding_proxy_ok;
+    boost::container::small_vector<bool, 16> binding_proxy_ok, binding_hd_ok;
     boost::container::small_vector<std::pair<size_t,vk::ImageView>,2> transition_views;
     const bool sample_proxies = !Ps4RtToggle::Disabled(Ps4RtToggle::SampleSceneProxies) &&
                                 !on_helper && scene_targets->Reduced();
@@ -2447,6 +2469,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
             image_binding_entries.push_back(nullptr);
             binding_proxy_ok.push_back(false);
+            binding_hd_ok.push_back(false);
             image_descriptor_array_sizes.push_back(1);
             continue;
         }
@@ -2462,6 +2485,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
             image_binding_entries.push_back(nullptr);
             binding_proxy_ok.push_back(false);
+            binding_hd_ok.push_back(false);
             image_descriptor_array_sizes.push_back(1);
             continue;
         }
@@ -2476,6 +2500,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
             image_binding_entries.push_back(nullptr);
             binding_proxy_ok.push_back(false);
+            binding_hd_ok.push_back(false);
             image_descriptor_array_sizes.push_back(1);
             continue;
         }
@@ -2486,6 +2511,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             mip_fallback_mode == Shader::MipStorageFallbackMode::DynamicIndex
                 ? static_cast<u32>(tsharp.last_level - tsharp.base_level + 1)
                 : 1u;
+        const bool hd_candidate = so5_hud_hd && !on_helper && stage.sw_stage==Shader::SwStage::Fragment &&
+            num_bindings==1 && !image_desc.needs_native && !image_desc.is_written &&
+            mip_fallback_mode==Shader::MipStorageFallbackMode::None;
         const bool proxy_candidate = sample_proxies && num_bindings == 1 &&
                                      !image_desc.needs_native && !image_desc.is_written &&
                                      mip_fallback_mode == Shader::MipStorageFallbackMode::None;
@@ -2501,6 +2529,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                     &image_desc_storage.emplace_back(desc_entry.desc));
                 image_binding_entries.push_back(nullptr);
                 binding_proxy_ok.push_back(false);
+            binding_hd_ok.push_back(false);
                 image_descriptor_array_sizes.push_back(1);
                 set_ok=false;
                 continue;
@@ -2538,9 +2567,10 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                     image_bindings.emplace_back(desc_entry.found_id, &desc_entry.found_desc);
                 image_binding_entries.push_back(&desc_entry);
                 binding_proxy_ok.push_back(proxy_candidate);
+            binding_hd_ok.push_back(hd_candidate);
                 texture_cache.MarkFound(image_id);
                 auto* image = &texture_cache.GetImage(image_id);
-                if (auto depth_image_id = texture_cache.GetAssociatedDepth(*image)) {
+                if (auto depth_image_id = ResolveStencilAssociation(texture_cache, *image, image_desc.is_depth)) {
                     image_id = depth_image_id;
                     image = &texture_cache.GetImage(image_id);
                 }
@@ -2555,6 +2585,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             auto& [image_id, _] = image_bindings.emplace_back(VideoCore::ImageId{}, &desc);
             image_binding_entries.push_back(nullptr);
             binding_proxy_ok.push_back(proxy_candidate);
+            binding_hd_ok.push_back(hd_candidate);
 
             if (mip_fallback_mode == Shader::MipStorageFallbackMode::ConstantIndex) {
                 ASSERT(num_bindings == 1);
@@ -2576,7 +2607,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                 desc_entry.view_memo = {};
             }
             auto* image = &texture_cache.GetImage(image_id);
-            if (auto depth_image_id = texture_cache.GetAssociatedDepth(*image)) {
+            if (auto depth_image_id = ResolveStencilAssociation(texture_cache, *image, image_desc.is_depth)) {
                 // If this image has an associated depth image, it's a stencil attachment.
                 // Redirect the access to the actual depth-stencil buffer.
                 image_id = depth_image_id;
@@ -2644,6 +2675,17 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                                                    desc.view_info.range, true};
                     }
                     ++proxy_samples;
+                    continue;
+                }
+            }
+            if (set_ok && binding_hd_ok[binding_index] && so5_hud_hd->MayReplace(image))
+                set_ok=false;
+            if(binding_hd_ok[binding_index] && !is_storage && !binding.force_general &&
+               !binding.is_target && !(upscaler->Enabled() && upscaler->RedirectsSampled(image_id))) {
+                if(const auto hd=so5_hud_hd->Sample(image,image_view.info,*memory)) {
+                    image.usage.texture=1u;
+                    image_infos.emplace_back(VK_NULL_HANDLE,hd,vk::ImageLayout::eShaderReadOnlyOptimal);
+                    set_ok=false;
                     continue;
                 }
             }
@@ -2822,6 +2864,11 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
             continue;
         }
         const auto& image = texture_cache.GetImage(entry.id);
+        if (so5_hud_hd && stage.sw_stage==Shader::SwStage::Fragment &&
+            !stage.images[i].needs_native && so5_hud_hd->MayReplace(image)) {
+            slot = nullptr;
+            return false;
+        }
         // Proxy entries need a current proxy; native entries of a proxied image go through
         // BindTextures, which may sample the proxy instead.
         const bool proxies_on = !Ps4RtToggle::Disabled(Ps4RtToggle::SampleSceneProxies);

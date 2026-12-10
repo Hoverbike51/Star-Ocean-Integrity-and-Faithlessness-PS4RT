@@ -82,7 +82,7 @@ MINGW*|MSYS*)
     bash packaging/windows/copy_dlls.sh out 'out/Star Ocean 5.exe' 'out/Star Ocean 5 Launcher.exe' out/PkgExtractor.exe
     if [[ ${1:-} == --test ]]; then
         ninja -C out/gpu -j "${PS4RT_BUILD_JOBS:-4}" \
-            hud-standalone-test cpu-check-test runtime-time-test hud-live-test hud-projection-test ultrawide-test upscaler-support-test \
+            hud-standalone-test cpu-check-test isa-rewrite-policy-test low-vram-test runtime-time-test hud-live-test hud-projection-test ultrawide-test upscaler-support-test \
             window-presentation-test native-pkg-test trophy-file-test savedata-backups-test \
             save-backup-guard-test launcher-shortcuts-test launcher-updater-test stream-diagnostics-test display-sample-gpu-test fsr4-rcas-gpu-test \
             dlss-validation-test dlss-device-gate-test transition-snapshot-gpu-test cpu-image-writeback-test \
@@ -91,8 +91,8 @@ MINGW*|MSYS*)
             scene-camera-history-test menu-input-test pad-input-test crowbar-pause-test crowbar-state-test crowbar-unlock-test menu-sounds-test \
             graphics-settings-test memory-budget-test cockpit-test ahsl-cache-test \
             shader-capture-test scene-targets-gpu-test log-console-test fiber-test \
-            half-precision-test native-cheats-test game-languages-test fast-forward-test audio-recovery-test \
-            perf-sampling-test diagnostic-trace-test thread-affinity-test performance-report-test fsr-sdk24-gpu-test user-paths-test technical-overlay-test
+            half-precision-test native-cheats-test game-languages-test language-pack-mount-test fast-forward-test audio-recovery-test \
+            perf-sampling-test diagnostic-trace-test thread-affinity-test performance-report-test fsr-sdk24-gpu-test user-paths-test technical-overlay-test texture-mods-test
         ctest --test-dir out/gpu --output-on-failure
         python -m unittest discover -s tests -p 'test_*.py' -v
     fi

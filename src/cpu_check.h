@@ -19,4 +19,9 @@ int cpu_missing_fatal(CpuFeatureWords words, char *out, size_t size);
 /* Rewritable sets the host lacks (MOVBE, F16C, BMI1, LZCNT): CPU_SET_* mask; names in out. */
 unsigned cpu_missing_rewritable(CpuFeatureWords words, char *out, size_t size);
 
+/* Select the explicit table, or <boot_path>.isa only when rewriting is enabled
+ * and the CPU lacks a guest ISA set. NULL keeps the standard launch untouched. */
+const char *cpu_rewrite_path(unsigned missing, unsigned enabled, const char *explicit_path,
+                             const char *boot_path, char *out, size_t out_size);
+
 #endif

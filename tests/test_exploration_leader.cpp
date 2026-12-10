@@ -556,6 +556,43 @@ int main() {
         PrivateActionEntry(pa.data());
         assert(changes==before+1 && private_action_calls==5 && private_action_native_leader==42);
         ResetCurrent();
+
+        // Issue #21: test every eligible synthetic alternate leader, not only
+        // the one in the original fixture. Native admission must run once.
+        for(int leader=1;leader<=5;++leader) {
+            assert(Request(leader));Refresh();assert(GetView().current==leader);
+            const auto transfers=changes, admissions=private_action_calls;
+            PrivateActionEntry(pa.data());
+            assert(changes==transfers+1 && private_action_calls==admissions+1 &&
+                   private_action_native_leader==42 && !selection_active);
+            PrivateActionEntry(pa.data());
+            assert(changes==transfers+1 && private_action_calls==admissions+2 &&
+                   private_action_native_leader==42);
+            ResetCurrent();
+        }
+    }
+
+    // Issue #17: a request made before combat must not replay over native
+    // battle switches or fire when the game hands control back to exploration.
+    for(const int starting_leader:{0,3}) {
+        ResetCurrent();
+        if(starting_leader) {assert(Request(starting_leader));Refresh();}
+        const auto old_handle=std::uint32_t(42+2*starting_leader);
+        assert(Request(2));
+        Input(0,false);Input(0x20,false);
+        const auto before=changes;
+        Store(owner_address,0x1858c,unsigned(1));
+        NativeChange(expected_manager,old_handle,50);
+        Store(owner_address,0x1858c,unsigned(2));
+        NativeChange(expected_manager,50,42);
+        for(unsigned n=0;n<12;++n) {fixture_ticks+=100;Refresh();}
+        assert(changes==before+2 && !pending && !direction_message && !selection_active);
+        Store(owner_address,0x1858c,unsigned(0));
+        next_restore=0;
+        fixture_ticks+=RestoreSettleMs+1000;Refresh();
+        fixture_ticks+=RestoreSettleMs+1000;Refresh();
+        assert(changes==before+2 && GetView().current==0);
+        ResetCurrent();
     }
 
     // Test the actual five-byte call redirect on an owned SysV fixture. Native

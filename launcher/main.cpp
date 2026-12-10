@@ -10,6 +10,7 @@
 #include <shlobj.h>
 #include <winhttp.h>
 #include <dwmapi.h>
+#include <dxgi.h>
 #include <commctrl.h>
 #include <uxtheme.h>
 #include <SDL3/SDL.h>
@@ -20,6 +21,7 @@
 #include "game_languages.h"
 #include "cheat_catalog.h"
 #include "native_tweaks.h"
+#include "../gpu/shim/so5_texture_mods.h"
 #include "../tools/hud/hud_preset_library.h"
 #include "dlss_probe.h"
 #include "localization.h"
@@ -35,6 +37,7 @@
 #include "../gpu/shim/ps4rt_upscaler_support.h"
 #include "../gpu/shim/ps4rt_fsr3_policy.h"
 #include "../gpu/shim/ps4rt_scene_preset.h"
+#include "../gpu/shim/ps4rt_low_vram.h"
 #include "../gpu/shim/ps4rt_graphics.h"
 #include "../gpu/shim/ps4rt_output.h"
 #include "../gpu/shim/ps4rt_ultrawide.h"
@@ -94,19 +97,20 @@ constexpr int kDragHeight = 32;
 constexpr int kMinimizeButton = 500;
 constexpr int kCloseButton = 501;
 constexpr int kBindingHitBase = 3000;
+constexpr int kModHitBase = 9000;
 
-enum class Page { Home, Game, Cheats, Video, Controls, Advanced, Logs, Tweaks };
+enum class Page { Home, Game, Cheats, Video, Controls, Advanced, Logs, Tweaks, Mods };
 enum class GameIdentity { None, Tested, Untested, Rejected };
 enum class Indicator { Red, Orange, Green };
 enum Hit {
     HitNone, HitClose, HitMinimize,
-    HitTweaks, HitLeaderEnabled, HitCameraFollow, HitHudPreset, HitHudRefresh, HitHudOpenPresets,
+    HitTweaks, HitMods, HitModsFolder, HitModsRefresh, HitLeaderEnabled, HitCameraFollow, HitHudPreset, HitHudRefresh, HitHudOpenPresets,
     HitHome, HitGame, HitCheats, HitCheatsToggle, HitFastForward, HitFastForwardPad, HitVideo, HitControls, HitAdvanced, HitLogs,
     HitFolder, HitPkg, HitPrepare, HitPlay, HitStop,
     HitSaveFolder, HitDefaultSaveFolder, HitOpenSaves, HitBackupToggle,
     HitOpenBackups, HitImportSave, HitShortcut, HitGameLanguage,
     HitGpu, HitMonitor, HitOutputAspect, HitDisplayMode, HitAspectRatio, HitVsync, HitFpsLimit, HitFsr, HitResolution, HitNativeRender,
-    HitAnisotropy, HitAsyncShaders, HitSpatialAa, HitForceFsr3,
+    HitAnisotropy, HitAsyncShaders, HitSpatialAa, HitForceFsr3, HitLowVram,
     HitController, HitKeyboardProfile, HitResetControls,
     HitLauncherLanguage, HitUpdateToggle, HitCheckUpdate,
     HitPerformanceOverlay, HitOverlayFps, HitOverlayFrameTime, HitOverlayUpscaler,
@@ -114,7 +118,7 @@ enum Hit {
     HitOverlayGpuModel, HitOverlayCpuModel, HitOverlayCpuThread,
     HitOverlayScale, HitOverlayCorner, HitOverlayOpacity, HitOverlayLayout,
     HitOpenCache, HitClearCache, HitOpenRoot, HitRefresh,
-    HitExportLogs, HitClearLogs, HitPerformanceTools, HitPerformanceCapture, HitOpenPerformanceCaptures, HitStreamCapture,
+    HitExportLogs, HitExportStreamDiagnostics, HitClearLogs, HitPerformanceTools, HitPerformanceCapture, HitOpenPerformanceCaptures, HitStreamCapture,
     HitLogOlder, HitLogNewer, HitLogPageOlder, HitLogPageNewer,
     HitModalPrimary, HitModalSecondary, HitModalTertiary, HitModalBackdrop
 };
@@ -181,6 +185,7 @@ struct AppState {
         uint64_t local_memory{};
         bool fsr3_technical{},fsr3_recommended{},dlss_supported{},fsr_sdk24_files{};
         std::string device_key;
+        uint64_t dedicated_vram{};
     };
     std::vector<GraphicsAdapter> graphics_adapters;
     int gpu_index = -1;
@@ -244,6 +249,7 @@ struct AppState {
     bool performance_tools = false;
     bool performance_capture = false;
     bool stream_capture = false;
+    bool low_vram = false;
     std::vector<fs::path> finished_stream_sessions;
     LogConsole log_console;
     bool performance_overlay = false;
@@ -275,7 +281,9 @@ struct AppState {
     std::vector<So5Cheats::Entry> cheat_entries;
     std::thread cheat_thread; std::mutex cheat_mutex; std::unique_ptr<CheatInspection> cheat_result;
     unsigned cheat_generation=0; bool cheat_loading=false,cheat_refresh_pending=false;
-    std::array<int, 8> scroll{};
+    std::array<int, 9> scroll{};
+    So5TextureMods::Snapshot mods;
+    std::wstring mods_notice;
     So5Tweaks::Settings tweaks;
     std::unique_ptr<So5Hud::PresetLibrary> hud_library;
     So5Hud::LibrarySnapshot hud_snapshot;
@@ -641,6 +649,24 @@ void detect_environment() {
     VkInstance instance = VK_NULL_HANDLE;
     if (vkCreateInstance(&create_info, nullptr, &instance) != VK_SUCCESS) return;
 
+    IDXGIFactory1* dxgi = nullptr;
+    CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&dxgi));
+    const auto dedicated_vram = [dxgi](const VkPhysicalDeviceIDProperties& identity) -> uint64_t {
+        if (!dxgi || !identity.deviceLUIDValid) return 0;
+        static_assert(sizeof(LUID) == VK_LUID_SIZE);
+        LUID expected{};
+        std::memcpy(&expected, identity.deviceLUID, sizeof expected);
+        for (UINT i = 0;; ++i) {
+            IDXGIAdapter1* adapter = nullptr;
+            if (FAILED(dxgi->EnumAdapters1(i, &adapter))) return 0;
+            DXGI_ADAPTER_DESC1 desc{};
+            const HRESULT result = adapter->GetDesc1(&desc);
+            adapter->Release();
+            if (SUCCEEDED(result) && desc.AdapterLuid.LowPart == expected.LowPart &&
+                desc.AdapterLuid.HighPart == expected.HighPart)
+                return (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ? 0 : desc.DedicatedVideoMemory;
+        }
+    };
     uint32_t count = 0;
     if (vkEnumeratePhysicalDevices(instance, &count, nullptr) == VK_SUCCESS && count) {
         std::vector<VkPhysicalDevice> devices(count);
@@ -666,6 +692,7 @@ void detect_environment() {
                 VkPhysicalDeviceProperties2 physical{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,&identity};
                 vkGetPhysicalDeviceProperties2(devices[i],&physical);
                 auto& adapter=app.graphics_adapters.back();
+                adapter.dedicated_vram=dedicated_vram(identity);
                 adapter.dlss_supported=So5ProbeDlss(instance,devices[i],program_path(app.root,L"Star Ocean 5.exe").parent_path());
                 adapter.fsr3_technical=Ps4RtUpscaler::ProbeFsr3(devices[i]);
                 const auto sdk_folder=So5AmdFsr::SdkDirectory(program_path(app.root,L"Star Ocean 5.exe").parent_path());
@@ -677,6 +704,7 @@ void detect_environment() {
             }
         }
     }
+    if (dxgi) dxgi->Release();
     vkDestroyInstance(instance, nullptr);
     app.vulkan_ok = !app.graphics_adapters.empty();
     const bool selected_present = std::any_of(app.graphics_adapters.begin(), app.graphics_adapters.end(),
@@ -809,6 +837,7 @@ void save_settings() {
     write_bool(L"PerformanceTools", app.performance_tools);
     write_bool(L"PerformanceCapture", app.performance_capture);
     write_bool(L"StreamCapture", app.stream_capture);
+    write_bool(L"LowVram", app.low_vram);
     write_bool(L"PerformanceOverlay", app.performance_overlay);
     write_bool(L"OverlayFps", app.overlay_fps);
     write_bool(L"OverlayFrameTime", app.overlay_frametime);
@@ -879,6 +908,7 @@ void load_settings() {
     app.performance_tools=ini_bool(L"PerformanceTools",false);
     app.performance_capture = app.performance_tools && ini_bool(L"PerformanceCapture", false);
     app.stream_capture = ini_bool(L"StreamCapture", false);
+    app.low_vram = ini_bool(L"LowVram", false);
     app.performance_overlay = ini_bool(L"PerformanceOverlay", false);
     app.overlay_fps = ini_bool(L"OverlayFps", true);
     app.overlay_frametime = ini_bool(L"OverlayFrameTime", true);
@@ -1303,7 +1333,7 @@ std::string display_mode_key() {
 }
 
 int language_code() {
-    return So5Languages::SystemCode(app.game_languages.empty() ? L"English" : app.game_language);
+    return So5Languages::LaunchSystemCode(app.game_languages,app.game_language);
 }
 
 void write_runtime_settings() {
@@ -1705,13 +1735,14 @@ void run_game(bool prepare_only) {
     const auto* adapter=selected_adapter();
     const std::wstring fsr3_force=fsr3_forced() && adapter?std::wstring(adapter->device_key.begin(),adapter->device_key.end()):L"";
     const bool stream_capture=app.stream_capture && !prepare_only;
+    const bool low_vram=app.low_vram;
     const bool performance_capture = !stream_capture && app.performance_tools && app.performance_capture;
     const bool automatic_save_backups = app.automatic_save_backups;
     const bool cheats_enabled=app.cheats_enabled,fast_forward=app.fast_forward,fast_forward_pad=app.fast_forward_pad;
     const auto display_device=std::wstring(app.target_display.info.szDevice);
     const auto aspect=std::to_wstring(app.output_aspect);
     const bool performance_compatibility = app.performance_compatibility;
-    std::thread([prepare_only, game, fsr, resolution, save_root, language, ui_language, keyboard_profile, keyboard_buttons, keyboard_axes, controller_profile, keyboard_only, title_id, root, gpu_index, fsr3_force, performance_capture, automatic_save_backups,display_device,aspect,cheats_enabled,fast_forward,fast_forward_pad,performance_compatibility,stream_capture] {
+    std::thread([prepare_only, game, fsr, resolution, save_root, language, ui_language, keyboard_profile, keyboard_buttons, keyboard_axes, controller_profile, keyboard_only, title_id, root, gpu_index, fsr3_force, performance_capture, automatic_save_backups,display_device,aspect,cheats_enabled,fast_forward,fast_forward_pad,performance_compatibility,stream_capture,low_vram] {
         DWORD code = 1;
         const fs::path output = root / "out" / "CUSA03219";
         try {
@@ -1790,8 +1821,10 @@ void run_game(bool prepare_only) {
         set_env(L"PS4RT_BUILD_VERSION", kVersion);
         set_env(L"PS4RT_PERF_CAPTURE_DIR", performance_capture ? capture_directory.wstring() : L"");
         set_env(L"SO5_STREAM_DIAGNOSTICS",stream_capture?L"1":L"0");
+        set_env(L"SO5_LOW_VRAM",low_vram?L"1":L"0");
         set_env(L"SO5_THREAD_AFFINITY",performance_compatibility ? L"windows" : L"standard");
         set_env(L"PS4RT_CONFIG", (output / "ps4rt.ini").wstring());
+        set_env(L"SO5_MODS_ROOT", (root/L"Mods").wstring());
         set_env(L"PS4RT_LANGUAGE", std::to_wstring(language));
         set_env(L"SO5_UI_LANGUAGE",ui_language);
         set_env(L"SO5_MENU_LOGO",(root/L"launcher/assets/star-ocean-logo.png").wstring());
@@ -2131,6 +2164,7 @@ void draw_header(Graphics& g, REAL width) {
         {Page::Home, HitHome, w.home}, {Page::Game, HitGame, w.game},
         {Page::Cheats,HitCheats,loc(L"Triches",L"Cheats")},
         {Page::Tweaks,HitTweaks,ps4rt_localize(app.launcher_language,L"Tweaks")},
+        {Page::Mods, HitMods, L"Mods"},
         {Page::Video, HitVideo, w.video}, {Page::Controls, HitControls, w.controls},
         {Page::Advanced, HitAdvanced, w.advanced}, {Page::Logs, HitLogs, w.logs}
     };
@@ -2239,7 +2273,7 @@ void draw_game(Graphics& g, REAL x, REAL y, REAL width, REAL height) {
 
     card(g, right_x, top + 514, right_width, std::max<REAL>(176, height - 584));
     setting_row(g, HitGameLanguage, loc(L"Langue du jeu",L"Game language"), app.game_languages.empty() ? L"—" : app.game_language,
-                right_x + 12, top + 527, right_width - 24, !app.game_languages.empty() && !app.busy && !app.pkg_selected);
+                right_x + 12, top + 527, right_width - 24, !app.busy && !app.pkg_selected);
     button(g, HitShortcut, loc(L"Créer les raccourcis Bureau",L"Create desktop shortcuts"), right_x + 12, top + 587, right_width - 24, 42);
 }
 
@@ -2339,6 +2373,40 @@ void save_tweak(const char* key,int value) {
     catch(const std::exception& error) {append_log(L"Tweaks: "+from_utf8(error.what(),int(std::strlen(error.what()))));}
     app.tweaks=So5Tweaks::Read(tweaks_config());
 }
+fs::path mods_root() { return app.root/L"Mods"; }
+void refresh_mods() { app.mods=So5TextureMods::Scan(mods_root(),language_code()); }
+int mods_content_height() { return 240+int(app.mods.packs.size())*82; }
+void draw_mods(Graphics& g,REAL x,REAL y,REAL width,REAL) {
+    page_title(g,loc(L"Contenu personnalisé",L"Custom content"),L"Mods",x,y,width);
+    paragraph(g,loc(L"Un dossier par pack dans Mods. Dépose les fichiers .aif.png dans son sous-dossier Textures.",
+                    L"One folder per pack in Mods. Put .aif.png files in its Textures subfolder."),
+              x+8,y+65,width-16,38,13,Color(255,174,200,214));
+    paragraph(g,loc(L"Au prochain démarrage · En cas de conflit, le premier pack par ordre alphabétique gagne.",
+                    L"Applies at next start · When packs conflict, the first name alphabetically wins."),
+              x+8,y+106,width-16,38,12,Color(255,174,200,214));
+    button(g,HitModsFolder,loc(L"Ouvrir le dossier Mods",L"Open Mods folder"),x+8,y+151,204,44,false);
+    button(g,HitModsRefresh,loc(L"Actualiser",L"Refresh"),x+220,y+151,130,44,false);
+    if(!app.mods_notice.empty())
+        paragraph(g,app.mods_notice,x+366,y+154,width-374,36,12,Color(255,242,179,93));
+    if(app.mods.packs.empty())
+        paragraph(g,loc(L"Aucun pack détecté.",L"No packs found."),x+8,y+209,width-16,42,14,Color(255,174,200,214));
+    if(app.mods.truncated)
+        paragraph(g,loc(L"Limite de lecture atteinte.",L"Scan limit reached."),x+366,y+184,width-374,27,11,Color(255,242,179,93));
+    for(std::size_t n=0;n<app.mods.packs.size();++n) {
+        const auto& pack=app.mods.packs[n];
+        const REAL row=y+207+82*static_cast<REAL>(n);
+        SolidBrush shade(Color(150,10,31,45));
+        rounded(g,RectF(x+8,row,width-16,74),8,shade);
+        paragraph(g,pack.name.wstring(),x+21,row+6,width-168,29,15,Color(255,242,250,255));
+        const auto status=loc(L"Compatibles : ",L"Compatible: ")+std::to_wstring(pack.textures.size())+
+            L"  ·  "+loc(L"Ignorées : ",L"Skipped: ")+std::to_wstring(pack.invalid)+
+            L"  ·  "+loc(L"Conflits : ",L"Conflicts: ")+std::to_wstring(pack.conflicts);
+        paragraph(g,status,x+21,row+38,width-168,26,12,Color(255,174,200,214));
+        button(g,kModHitBase+int(n),pack.enabled?loc(L"Activé",L"Enabled"):loc(L"Désactivé",L"Disabled"),
+               x+width-128,row+16,107,42,pack.enabled,pack.enabled||!pack.textures.empty());
+    }
+}
+
 constexpr int tweaks_content_height=920;
 void draw_tweaks(Graphics& g,REAL x,REAL y,REAL width,REAL) {
     auto tr=[](const wchar_t* value){return ps4rt_localize(app.launcher_language,value);};
@@ -2404,12 +2472,20 @@ void draw_video(Graphics& g, REAL x, REAL y, REAL width, REAL) {
         loc(L"Le jeu s’ouvre sur l’écran sélectionné. La scène et le HUD restent en 16:9.",
             L"The game opens on the selected monitor. The scene and HUD remain 16:9."), x + 18, top + 402, column - 36, 58, 12, Color(255, 128, 154, 168));
 
+    const auto* memory_adapter=selected_adapter();
+    const bool recommend_memory=memory_adapter &&
+        So5LowVram::Recommend(memory_adapter->dedicated_vram,memory_adapter->cpu);
+    toggle_row(g, HitLowVram,
+        recommend_memory ? loc(L"VRAM réduite (conseillé)",L"Low VRAM (recommended)")
+                         : loc(L"Mode VRAM réduite",L"Low VRAM mode"),
+        app.low_vram, x + 12, top + 476, column - 24, !app.busy&&!app.game_running);
+
     const REAL middle = x + column + gap;
     text(g, loc(L"RENDU",L"RENDERING"), middle + 16, top + 12, column - 32, 24, 10, Color(255, 82, 207, 244), FontStyleBold);
     setting_row(g, HitFsr, loc(L"Reconstruction",L"Upscaling"), fsr_label(), middle + 12, top + 47, column - 24,
                 Ps4RtOutput::TemporalAllowed(Ps4RtOutput::Parse(app.resolution)));
     setting_row(g, HitNativeRender, loc(L"Résolution de rendu",L"Render resolution"),
-                ([&] { const auto output=requested_scene_output(); const auto input=Ps4RtScene::RequestedInput(app.fsr!=L"off",app.scene_preset,app.native_render_height,output.width,output.height,requested_aspect_projection()); return std::to_wstring(input.width)+L" × "+std::to_wstring(input.height); })(), middle + 12, top + 105, column - 24, app.fsr==L"off");
+                ([&] { const auto output=requested_scene_output(); const auto input=Ps4RtScene::RequestedInput(app.fsr!=L"off",app.scene_preset,So5LowVram::NativeHeight(app.native_render_height,app.low_vram),output.width,output.height,requested_aspect_projection()); return std::to_wstring(input.width)+L" × "+std::to_wstring(input.height); })(), middle + 12, top + 105, column - 24, app.fsr==L"off");
     setting_row(g, HitAnisotropy, loc(L"Filtrage anisotrope",L"Anisotropic filtering"), app.anisotropy ? L"×" + std::to_wstring(app.anisotropy) : loc(L"Réglage du jeu",L"Game setting"), middle + 12, top + 163, column - 24);
     toggle_row(g, HitAsyncShaders, loc(L"Shaders asynchrones",L"Asynchronous shaders"), app.async_shaders, middle + 12, top + 221, column - 24);
     toggle_row(g,HitSpatialAa,loc(L"Anticrénelage spatial (FXAA)",L"Spatial anti-aliasing (FXAA)"),
@@ -2607,12 +2683,19 @@ void draw_logs(Graphics& g, REAL x, REAL y, REAL width, REAL height) {
         chip(g, app.detected_title_id, indicator, x + badge_width + 12, top, 170);
         badge_width += 182;
     }
-    const std::wstring export_label = app.stream_capture ? loc(L"Exporter le diagnostic du stream",L"Export stream diagnostics") : loc(L"Exporter le rapport",L"Export report");
+    const std::wstring export_label = loc(L"Exporter le rapport",L"Export report");
     const std::wstring clear_label = loc(L"Effacer l’affichage",L"Clear display");
     const REAL export_width = action_width(g, export_label);
     const REAL clear_width = action_width(g, clear_label);
-    const REAL actions_y = top + (badge_width + 24 + export_width + 12 + clear_width > width ? 50 : 0);
-    button(g, HitExportLogs, export_label, x + width - clear_width - 12 - export_width, actions_y, export_width, 40, false, !app.stream_capture || !app.busy);
+    const REAL first_action_y = top + (app.stream_capture || badge_width + 24 + export_width + 12 + clear_width > width ? 50 : 0);
+    if (app.stream_capture) {
+        const std::wstring stream_label = loc(L"Exporter le diagnostic du stream", L"Export stream diagnostics");
+        const REAL stream_width = std::min(width, action_width(g, stream_label));
+        button(g, HitExportStreamDiagnostics, stream_label, x + width - stream_width,
+               first_action_y, stream_width, 40, false, !app.busy);
+    }
+    const REAL actions_y = first_action_y + (app.stream_capture ? 50 : 0);
+    button(g, HitExportLogs, export_label, x + width - clear_width - 12 - export_width, actions_y, export_width, 40);
     button(g, HitClearLogs, clear_label, x + width - clear_width, actions_y, clear_width, 40);
     const REAL console_top = actions_y + 56;
     const REAL console_bottom = y + height;
@@ -2750,7 +2833,7 @@ void render_launcher(Graphics& g, int width, int height) {
     const int page_index = static_cast<int>(app.page);
     const int required = app.page == Page::Controls ? 1200 : app.page == Page::Game ? 900 :
                          app.page == Page::Advanced ? 2168 : app.page == Page::Video ? 1000 :
-                         app.page == Page::Tweaks ? tweaks_content_height : app.page == Page::Cheats ? cheats_content_height() : 0;
+                         app.page == Page::Tweaks ? tweaks_content_height : app.page == Page::Mods ? mods_content_height() : app.page == Page::Cheats ? cheats_content_height() : 0;
     app.scroll[page_index]=std::clamp(app.scroll[page_index],0,std::max(0,required-(height-kHeaderHeight-28)));
     const int scroll = app.page == Page::Home ? 0 : app.scroll[page_index];
     const REAL page_y = y - static_cast<REAL>(scroll);
@@ -2763,6 +2846,7 @@ void render_launcher(Graphics& g, int width, int height) {
     case Page::Game: draw_game(g, x, page_y, content_width, content_height + scroll); break;
     case Page::Cheats: draw_cheats(g,x,page_y,content_width,content_height+scroll);break;
     case Page::Tweaks: draw_tweaks(g,x,page_y,content_width,content_height+scroll);break;
+    case Page::Mods: draw_mods(g,x,page_y,content_width,content_height+scroll);break;
     case Page::Video: draw_video(g, x, page_y, content_width, content_height + scroll); break;
     case Page::Controls: draw_controls(g, x, page_y, content_width, content_height + scroll); break;
     case Page::Advanced: draw_advanced(g, x, page_y, content_width, content_height + scroll); break;
@@ -3361,6 +3445,18 @@ void activate(int id) {
     }
     if (app.popup_hit != HitNone && id != 1997 && id != 1998 && id != 1999 &&
         !(id >= 2000 && id < 2000 + int(app.popup_values.size()))) return;
+    if (id>=kModHitBase && id<kModHitBase+int(So5TextureMods::MaxPacks)) {
+        const auto index=std::size_t(id-kModHitBase);
+        if(app.page==Page::Mods && index<app.mods.packs.size()) {
+            const auto& pack=app.mods.packs[index];
+            if(pack.enabled||!pack.textures.empty()) {
+                const bool changed=So5TextureMods::Toggle(mods_root(),pack.name,!pack.enabled);
+                app.mods_notice=changed?L"":loc(L"Impossible d’enregistrer ce changement.",L"Could not save this change.");
+                refresh_mods();
+            }
+        }
+        return;
+    }
     if (id >= kBindingHitBase && id < kBindingHitBase + static_cast<int>(app.key_bindings.size())) {
         app.capture_binding = id - kBindingHitBase;
         app.popup_hit = HitNone;
@@ -3389,6 +3485,17 @@ void activate(int id) {
     case HitMinimize: ShowWindow(app.window, SW_MINIMIZE); break;
     case HitHome: app.page = Page::Home; break;
     case HitTweaks: app.page=Page::Tweaks;refresh_tweaks();break;
+    case HitMods: app.page=Page::Mods;app.mods_notice.clear();refresh_mods();break;
+    case HitModsRefresh: app.mods_notice.clear();refresh_mods();break;
+    case HitModsFolder: {
+        const auto dir=mods_root();
+        if(So5TextureMods::EnsureDirectory(dir) && reinterpret_cast<INT_PTR>(
+               ShellExecuteW(app.window,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32) {
+            app.mods_notice.clear();
+        } else app.mods_notice=loc(L"Impossible d’ouvrir le dossier.",L"Could not open the folder.");
+        refresh_mods();
+        break;
+    }
     case HitLeaderEnabled: save_tweak("exploration_leader_enabled",!app.tweaks.leader);break;
     case HitCameraFollow:
         if(!app.game_running&&!app.busy&&tweaks_supported())open_selector(id,{ps4rt_localize(app.launcher_language,L"Original"),ps4rt_localize(app.launcher_language,L"Light damping"),ps4rt_localize(app.launcher_language,L"Damped follow")});
@@ -3521,6 +3628,7 @@ void activate(int id) {
         open_selector(HitAnisotropy, {loc(L"Réglage du jeu",L"Game setting"),L"×2",L"×4",L"×8",L"×16"}); break;
     case HitSpatialAa: app.spatial_aa = !app.spatial_aa; save_settings(); write_runtime_settings(); break;
     case HitAsyncShaders: app.async_shaders = !app.async_shaders; save_settings(); write_runtime_settings(); break;
+    case HitLowVram: if (!app.busy&&!app.game_running) {app.low_vram=!app.low_vram; save_settings();} break;
     case HitPerformanceOverlay: app.performance_overlay = !app.performance_overlay; save_settings(); write_runtime_settings(); break;
     case HitOverlayFps: app.overlay_fps = !app.overlay_fps; save_settings(); write_runtime_settings(); break;
     case HitOverlayFrameTime: app.overlay_frametime = !app.overlay_frametime; save_settings(); write_runtime_settings(); break;
@@ -3551,11 +3659,11 @@ void activate(int id) {
     case HitImportSave: import_save(); break;
     case HitShortcut: create_shortcut(); break;
     case HitGameLanguage:
-        if (!app.game_languages.empty() && !app.busy && !app.pkg_selected) {
-            open_selector(HitGameLanguage, {L"English",L"Français",L"Deutsch",L"Italiano",L"Español"});
-            // Keep unavailable translations visible; only installed, routed text languages are selectable.
+        if (!app.busy && !app.pkg_selected) {
+            open_selector(HitGameLanguage, So5Languages::MenuLabels());
+            // A visible entry is not selectable without verified game text and routing.
             for (const auto& value : app.popup_values)
-                app.popup_enabled.push_back(std::find(app.game_languages.begin(), app.game_languages.end(), value) != app.game_languages.end());
+                app.popup_enabled.push_back(So5Languages::IsInstalled(app.game_languages,value));
         }
         break;
     case HitController:
@@ -3566,8 +3674,7 @@ void activate(int id) {
         app.keyboard_profile = L"AZERTY"; apply_keyboard_defaults(true); refresh_controllers();
         app.capture_binding = -1; save_settings(); break;
     case HitLauncherLanguage:
-        open_selector(HitLauncherLanguage, {L"English",L"Français",L"Español",L"Português",L"Português (Brasil)",
-            L"Italiano",L"Deutsch",L"Русский",L"简体中文",L"繁體中文",L"한국어",L"日本語"}); break;
+        open_selector(HitLauncherLanguage, So5Languages::MenuLabels()); break;
     case HitUpdateToggle: app.update_on_start = !app.update_on_start; save_settings(); break;
     case HitCheckUpdate:
         check_for_updates(true);
@@ -3578,7 +3685,8 @@ void activate(int id) {
     case HitRefresh:
         detect_environment(); update_game_status(); refresh_target_display(true);
         app.runtime_present=fs::is_regular_file(runtime_path()); app.shader_cache_present=fs::is_directory(cache_directory()); break;
-    case HitExportLogs: if(app.stream_capture)export_stream_diagnostics();else export_logs(); break;
+    case HitExportLogs: export_logs(); break;
+    case HitExportStreamDiagnostics: if (app.stream_capture && !app.busy) export_stream_diagnostics(); break;
     case HitPerformanceTools:
         app.performance_tools=!app.performance_tools;
         if(!app.performance_tools) app.performance_capture=false;
@@ -3884,7 +3992,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         RECT client{}; GetClientRect(window, &client);
         const int required = app.page == Page::Controls ? 1200 : app.page == Page::Game ? 900 :
                              app.page == Page::Advanced ? 2168 : app.page == Page::Video ? 1000 :
-                             app.page == Page::Tweaks ? tweaks_content_height : app.page == Page::Cheats ? cheats_content_height() : 0;
+                             app.page == Page::Tweaks ? tweaks_content_height : app.page == Page::Mods ? mods_content_height() : app.page == Page::Cheats ? cheats_content_height() : 0;
         const int maximum = std::max(0, required - (static_cast<int>(client.bottom/app.ui_scale) - kHeaderHeight - 28));
         int& offset = app.scroll[static_cast<int>(app.page)];
         offset = std::clamp(offset - GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA * 72, 0, maximum);
@@ -4132,9 +4240,61 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
                     MB_OK | (SUCCEEDED(result) ? MB_ICONINFORMATION : MB_ICONERROR));
         return SUCCEEDED(result) ? 0 : 4;
     }
+    if (arguments && argument_count == 2 && std::wstring_view(arguments[1]) == L"--logs-layout-test") {
+        LocalFree(arguments);
+        return logs_layout_test();
+    }
     if (arguments && argument_count == 4 && std::wstring(arguments[1]) == L"--operation-ui-test") {
         const fs::path output = arguments[2]; app.root = arguments[3]; LocalFree(arguments);
         return operation_ui_test(output);
+    }
+    if(arguments && argument_count==3 && std::wstring(arguments[1])==L"--game-language-ui-test") {
+        const auto game=fs::absolute(arguments[2]);
+        LocalFree(arguments);
+        app.game_languages=So5Languages::Detect(game);
+        activate(HitGameLanguage);
+        if(app.popup_hit!=HitGameLanguage || app.popup_values.size()!=12 || app.popup_enabled.size()!=12) return 31;
+        for(std::size_t n=0;n<12;++n) {
+            const auto& label=app.popup_values[n];
+            if(app.popup_enabled[n]!=So5Languages::IsInstalled(app.game_languages,label)) return 32;
+            if(!app.popup_enabled[n]) {
+                const auto before=app.game_language;
+                apply_selector(static_cast<int>(n));
+                if(app.game_language!=before || app.popup_hit!=HitGameLanguage) return 33;
+            }
+        }
+        activate(1999);
+        activate(HitLauncherLanguage);
+        if(app.popup_values!=So5Languages::MenuLabels() || !app.popup_enabled.empty()) return 34;
+        return 0;
+    }
+    if(arguments && argument_count==4 && std::wstring(arguments[1])==L"--mods-ui-test") {
+        const auto fixture=fs::absolute(arguments[2]), screenshot=fs::absolute(arguments[3]);
+        LocalFree(arguments);
+        // Only a dedicated opt-in fixture may be changed by this test entry point.
+        if(!fs::is_regular_file(fixture/L"qa-mods.fixture")) return 21;
+        app.root=fixture;
+        GdiplusStartupInput input;
+        if(GdiplusStartup(&app.gdiplus_token,&input,nullptr)!=Ok) return 22;
+        app.launcher_language=L"Français";
+        activate(HitMods);
+        if(app.page!=Page::Mods || app.mods.packs.size()!=2 || !So5TextureMods::Active(app.mods).empty()) return 23;
+        activate(kModHitBase+1);
+        activate(kModHitBase);
+        auto active=So5TextureMods::Active(So5TextureMods::Scan(mods_root()));
+        if(active.size()!=1 || active.front().file.parent_path().parent_path().filename()!=L"A - Texture test" ||
+           app.mods.packs[1].conflicts!=1) return 24;
+        {
+            Bitmap surface(1360,760,PixelFormat32bppPARGB);
+            {Graphics g(&surface);render_launcher(g,1360,760);}
+            const auto mod_hit=std::find_if(app.hits.begin(),app.hits.end(),[](const auto& item){return item.first==kModHitBase;});
+            if(mod_hit==app.hits.end())return 25;
+            const CLSID bmp={0x557cf400,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
+            if(surface.Save(screenshot.c_str(),&bmp,nullptr)!=Ok)return 26;
+        }
+        drawing_cache.Clear();
+        GdiplusShutdown(app.gdiplus_token);
+        return 0;
     }
     if(arguments && argument_count==3 && std::wstring(arguments[1])==L"--native-resolution-self-test") {
         const fs::path fixture=fs::absolute(arguments[2]);LocalFree(arguments);

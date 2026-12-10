@@ -5,6 +5,7 @@
  * Paths containing ".." components are rejected rather than normalized. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "so5_language_pack.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,10 +70,29 @@ void runtime_file_unmount(const char *guest) {
     pthread_mutex_unlock(&lock);
 }
 static char user_root[512]="user";
+static int japanese_pack_active;
+int runtime_file_japanese_pack_active(void) { return japanese_pack_active; }
+static int available_japanese_pack(const char *app0) {
+    char path[600];
+    HostStat st;
+    int n = snprintf(path, sizeof(path), "%s/%s", app0, SO5_ENGLISH_TEXT_CPK);
+    if (n < 0 || (size_t)n >= sizeof(path) || host_stat(path, &st) ||
+        !S_ISREG(st.st_mode) || st.st_size <= 0) return 0;
+    n = snprintf(path, sizeof(path), "%s/%s", app0, SO5_JAPANESE_PACK);
+    if (n < 0 || (size_t)n >= sizeof(path) || host_stat(path, &st) || !S_ISREG(st.st_mode))
+        return 0;
+    FILE *file = fopen(path, "rb");
+    const int valid = so5_language_pack_probe(file, (uint64_t)st.st_size);
+    if (file) fclose(file);
+    return valid;
+}
 const char *runtime_file_user_dir(void) { return user_root; }
 void runtime_file_configure(const char *app0,const char *user) {
     char path[600];
     snprintf(user_root,sizeof(user_root),"%s",user);
+    const char *selected = getenv("PS4RT_LANGUAGE");
+    japanese_pack_active = selected && !strcmp(selected, "0") && available_japanese_pack(app0);
+    if (japanese_pack_active) fprintf(stderr, "SO5 language: mounted %s over the English patch slot\n", SO5_JAPANESE_PACK);
     runtime_file_mount("/app0",app0);
     runtime_file_mount("/hostapp",app0);
     const char *writable[]={"temp0","download0","data"};
@@ -90,6 +110,13 @@ static int translate(const char *guest,char *out,size_t size) {
     char buffer[1024];
     if (guest[0]!='/') snprintf(buffer,sizeof(buffer),"/app0/%s",guest);
     else snprintf(buffer,sizeof(buffer),"%s",guest);
+    // Redirect only the fixed patch slot; the base and other languages remain unchanged.
+    if (japanese_pack_active &&
+        (!_stricmp(buffer, "/app0/" SO5_ENGLISH_PATCH_CPK) ||
+         !_stricmp(buffer, "/hostapp/" SO5_ENGLISH_PATCH_CPK))) {
+        char *base = strrchr(buffer, '/') + 1;
+        snprintf(base, sizeof(buffer) - (size_t)(base - buffer), "%s", SO5_JAPANESE_PACK);
+    }
     for (const char *p=buffer;(p=strstr(p,".."));p+=2)
         if ((p==buffer || p[-1]=='/') && (p[2]==0 || p[2]=='/')) return EACCES;
     pthread_mutex_lock(&lock);

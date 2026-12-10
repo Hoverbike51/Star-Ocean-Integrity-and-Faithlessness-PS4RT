@@ -36,7 +36,7 @@ typedef struct {
     SDL_AudioStream *stream;
     uint64_t next_deadline_ns; /* next return of sceAudioOutOutput */
     int64_t adjust_ns; int window_min, window_count; /* queue level control */
-    uint64_t last_output_us;
+    uint64_t last_output_us, last_pcm_ns;
     size_t recovery_resets, recovery_failures;
     pthread_mutex_t lock;
 
@@ -194,9 +194,9 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
            Discard pre-pause PCM and its old drift estimate only after a long
            interruption. Ordinary device quanta and short frame stalls retain
            the existing queue/cadence behaviour. No device is reopened here. */
-        const uint64_t output_now=now_ns(), last_ns=p->last_output_us*1000u;
+        const uint64_t output_now=now_ns(), last_ns=p->last_pcm_ns;
         const uint64_t recovery_gap=8*period>250000000u ? 8*period : 250000000u;
-        if (p->last_output_us && output_now>last_ns && output_now-last_ns>recovery_gap) {
+        if (last_ns && output_now>last_ns && output_now-last_ns>recovery_gap) {
             if (!p->stream || SDL_ClearAudioStream(p->stream)) ++p->recovery_resets;
             else ++p->recovery_failures;
             p->window_count=0; p->window_min=0; p->adjust_ns=0;
@@ -228,7 +228,10 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
         }
         ++buffers_out;
     }
-    p->last_output_us=now_ns()/1000;
+    const uint64_t completed_at=now_ns();
+    p->last_output_us=completed_at/1000;
+    /* A null output is timestamped but does not refresh the PCM queue. */
+    if (data) p->last_pcm_ns=completed_at;
     pthread_mutex_unlock(&p->lock);
     return data ? (int32_t)samples : 0;
 }

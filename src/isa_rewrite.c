@@ -239,17 +239,24 @@ IsaReport isa_rewrite_apply(IsaTable *t, unsigned char *image, unsigned char *st
     t->image = image;
     t->stubs = stubs;
     isa_emulate_set_image(image);
-    for (uint32_t i = 0; i < t->count; i++)
-        if (t->sites[i].mode == ISA_MODE_UNSUPPORTED && (isa_site_set(&t->sites[i]) & sets)) report.unsupported_needed++;
+    for (uint32_t i = 0; i < t->count; i++) {
+        const IsaSite *s = &t->sites[i];
+        const unsigned set = isa_site_set(s);
+        // F16C has no emulator today; do not let an external table describe it
+        // as a supported rewrite that silently leaves the destination unchanged.
+        if ((set & sets) && (s->mode == ISA_MODE_UNSUPPORTED || set == CPU_SET_F16C))
+            report.unsupported_needed++;
+    }
     if (report.unsupported_needed) return report;
     for (uint32_t i = 0; i < t->count; i++) {
         const IsaSite *s = &t->sites[i];
-        if (s->mode == ISA_MODE_UNSUPPORTED || !(isa_site_set(s) & sets)) continue;
+        const unsigned set = isa_site_set(s);
+        if (s->mode == ISA_MODE_UNSUPPORTED || !(set & sets)) continue;
         unsigned char *site = image + s->offset;
         if (memcmp(site, s->original, s->length) != 0) {
             fprintf(stderr, "ISA: site 0x%llx %s skipped: bytes changed\n", (unsigned long long)s->offset,
                     isa_kind_name(s->kind));
-            report.skipped++;
+            report.skipped++; report.skipped_sets |= set;
             continue;
         }
         if (s->mode == ISA_MODE_JMP_RELOCATE && memcmp(site + 4, s->relocated, s->relocated_length) != 0) {
@@ -270,13 +277,13 @@ IsaReport isa_rewrite_apply(IsaTable *t, unsigned char *image, unsigned char *st
         size_t size;
         if (!rel32_to(site + JMP_BYTES, stub, &rel) || (size = emit_stub(code, stub, s, &t->hits[i], image)) == 0) {
             fprintf(stderr, "ISA: site 0x%llx out of rel32 range\n", (unsigned long long)s->offset);
-            report.skipped++;
+            report.skipped++; report.skipped_sets |= set;
             continue;
         }
         if (size > ISA_STUB_BYTES) {
             fprintf(stderr, "ISA: stub for site 0x%llx exceeds 256 bytes, site skipped\n",
                     (unsigned long long)s->offset);
-            report.skipped++;
+            report.skipped++; report.skipped_sets |= set;
             continue;
         }
         memcpy(stub, code, size);

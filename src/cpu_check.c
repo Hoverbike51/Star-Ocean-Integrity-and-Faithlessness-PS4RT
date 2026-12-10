@@ -1,6 +1,7 @@
 #include "cpu_check.h"
 #include <cpuid.h>
 #include <stdio.h>
+#include <string.h>
 
 enum { CPU_XSAVE = 1u << 26, CPU_OSXSAVE = 1u << 27, CPU_AVX = 1u << 28 };
 enum { XCR0_AVX_STATE = (1u << 1) | (1u << 2) }; /* XMM plus YMM state. */
@@ -67,4 +68,17 @@ unsigned cpu_missing_rewritable(CpuFeatureWords words, char *out, size_t size) {
     unsigned mask;
     missing_sets(words, rewritable_sets, sizeof rewritable_sets / sizeof *rewritable_sets, out, size, &mask);
     return mask;
+}
+
+const char *cpu_rewrite_path(unsigned missing, unsigned enabled, const char *explicit_path,
+                             const char *boot_path, char *out, size_t out_size) {
+    if (!enabled) return NULL;
+    if (explicit_path) return explicit_path;
+    if (!missing || !boot_path || !*boot_path || !out) return NULL;
+    static const char suffix[] = ".isa";
+    const size_t n = strlen(boot_path);
+    if (out_size < sizeof suffix || n > out_size - sizeof suffix) return NULL;
+    memcpy(out, boot_path, n);
+    memcpy(out + n, suffix, sizeof suffix);
+    return out;
 }

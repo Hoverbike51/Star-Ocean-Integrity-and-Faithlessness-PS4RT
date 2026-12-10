@@ -7,6 +7,7 @@
 #include "video_core/amdgpu/liverpool.h"
 
 #include "ps4rt_toggles.h"
+#include "ps4rt_low_vram.h"
 #include "common/assert.h"
 #include "common/debug.h"
 #include "common/div_ceil.h"
@@ -1598,12 +1599,16 @@ void TextureCache::GarbageCollectImages() {
             const char* env = std::getenv("PS4RT_GC_BUDGET_MB");
             return env ? std::strtoull(env, nullptr, 10) << 20 : 0;
         }();
-        if (instance.IsIntegrated() || forced_budget) {
+        const bool low_vram = So5LowVram::Enabled();
+        // A low-memory session does not need a second driver query on every GC pass.
+        const bool update_budget = !low_vram || forced_budget || gc_tick == 1 || gc_tick % 32 == 0;
+        if ((instance.IsIntegrated() || forced_budget || low_vram) && update_budget) {
             const u64 budget = forced_budget ? forced_budget : instance.GetDeviceMemoryBudgetNow();
             if (budget != 0) {
-                trigger_gc_memory = budget / 10 * 7;
-                pressure_gc_memory = budget / 100 * 85;
-                critical_gc_memory = budget / 100 * 95;
+                const auto thresholds = So5LowVram::CacheThresholds(budget,low_vram);
+                trigger_gc_memory = thresholds.trigger;
+                pressure_gc_memory = thresholds.pressure;
+                critical_gc_memory = thresholds.critical;
             }
         }
     }

@@ -73,13 +73,13 @@ static int language(void) { const char *v=getenv("PS4RT_LANGUAGE"); return v ? a
 static ABI int32_t system_param(int32_t id,int32_t *value) {
     if (!value) return SYSTEM_PARAMETER;
     switch (id) {
-    case 1: *value=language(); break;           /* language (1 = English US, 8 = Russian) */
+    case 1: *value=runtime_file_japanese_pack_active() ? 1 : language(); break; /* CUSA03219 loads a custom pack via the English patch slot. */
     case 2: *value=1; break;                    /* date format DD/MM/YYYY */
     case 3: *value=1; break;                    /* 24-hour clock */
     case 4: *value=(int32_t)(compat_utc_offset(time(NULL))/60); break;
     case 5: *value=0; break;                    /* summer time */
     case 7: *value=0; break;                    /* parental level off */
-    case 1000: *value=1; break;                 /* enter button = cross */
+    case 1000: *value=runtime_file_japanese_pack_active() ? 0 : 1; break; /* System default; the game still retains its saved menu profile. */
     default: fprintf(stderr,"STOP: unsupported system parameter %d\n",id); exit(21);
     }
     return 0;

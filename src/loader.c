@@ -352,8 +352,13 @@ int main(int argc, char **argv) {
         printf("STOP: this CPU lacks %s and the rewrite is disabled (PS4RT_ISA_REWRITE=0)\n", missing);
         return 20;
     }
+    // Resolve beside the exact prepared image; never search the current directory or
+    // consider a sidecar when the CPU can run the guest instructions natively.
+    char auto_isa_path[4096];
+    isa_file = cpu_rewrite_path(cpu_missing_sets, isa_sets, isa_file, argv[1],
+                                auto_isa_path, sizeof auto_isa_path);
     if (cpu_missing_sets && !isa_file) {
-        printf("STOP: this CPU lacks %s and no rewrite table matches the image\n", missing);
+        printf("STOP: this CPU lacks %s; the rewrite table path is too long\n", missing);
         return 20;
     }
     if (content_profile) {
@@ -501,7 +506,10 @@ int main(int argc, char **argv) {
         }
     }
     isa_table = isa_sets && isa_file ? isa_table_load(isa_file) : NULL;
-    if (!isa_table && cpu_missing_sets) { printf("STOP: this CPU lacks %s and no rewrite table matches the image\n", missing); return 20; }
+    if (!isa_table && cpu_missing_sets) {
+        printf("STOP: this CPU lacks %s; no readable compatibility table at %s\n", missing, isa_file);
+        return 20;
+    }
     /* The stubs follow the image in the same low mapping (rel32 jmps reach them). */
     size_t stub_area = isa_table ? round_page(isa_stub_area_size(isa_table)) : 0;
     image = allocate(round_page(size) + stub_area);
@@ -587,6 +595,11 @@ int main(int argc, char **argv) {
             printf("STOP: this CPU lacks %s and %u sites use encodings the rewrite cannot emulate\n", missing, r.unsupported_needed);
             fflush(NULL);
             _exit(20); /* no destructors: GPU threads are running */
+        }
+        if (r.skipped_sets & cpu_missing_sets) {
+            printf("STOP: required CPU rewrites were skipped; refusing to run incomplete guest code\n");
+            fflush(NULL);
+            _exit(20);
         }
         if (isa_sets == 0xffffffffu) printf("ISA: forced rewrite of all %u sites (PS4RT_ISA_REWRITE=1), %u skipped\n", r.rewritten, r.skipped);
         else printf("ISA: CPU lacks %s: %u sites rewritten (%u jmp, %u relocated, %u int3), %u skipped\n",

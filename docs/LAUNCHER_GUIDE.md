@@ -759,7 +759,7 @@ do not alter gameplay, the renderer or the existing Crowbar integration.
 | --- | --- | --- |
 | Leader context guards | Stale choices cannot carry into a different map or party; the saved preference is not automatically reapplied. | Manual changes remain subject to native eligibility. Eligible alternate leaders return to Fidel at a verified Private Action entry; other scenes and savepoints are not certified. |
 | Fidel follow repair | An old leader reference or a released temporary script lock can allow the existing repair to resume. | Attempts stay bounded; no teleport or forced script takeover. Location-specific failures remain possible. |
-| Audio after interruption | Each output port clears stale PCM and drift estimates after a gap longer than 250 ms or eight buffer periods, whichever is greater. | Short stalls retain normal behavior. This does not recreate a lost hardware device or guarantee hibernation support. |
+| Audio after interruption | Each output port clears stale PCM and drift estimates after a gap between PCM buffers longer than 250 ms or eight buffer periods, whichever is greater. | Short stalls retain normal behavior. This does not recreate a lost hardware device or guarantee hibernation support. |
 
 There is no new option to configure. The runtime summary adds **interruption resets**
 and **reset failures** to its audio counters. A reset count records a recovery attempt,
@@ -776,7 +776,7 @@ thread placement and priorities. The Crowbar protocol is unchanged.
 
 In the native launcher, enable **Advanced → Stream mode**, below the performance capture tools. The setting is off by default and cannot be changed while the game is running. It records a smaller set of events than the detailed performance capture: state changes, 30-second frame pacing summaries, and process CPU and memory samples. It does not record inputs, saves, video, audio or raw console text in the stream export.
 
-After the game ends, open **Logs and diagnostics → Export stream diagnostics** while Stream mode is still enabled. If Quick Play closed the launcher, reopen the launcher normally first. The ZIP is created locally under `out/stream-exports`; nothing is uploaded. A capture spans up to eight 1 MiB segments per session. Old session directories remain local until explicitly cleaned.
+After the game ends, open **Logs and diagnostics → Export stream diagnostics** while Stream mode is still enabled. If Quick Play closed the launcher, reopen the launcher normally first. The ZIP is created locally under `out/stream-exports`; nothing is uploaded. The stream export appears above the separate **Export report** button, which still exports the console log. A capture spans up to eight 1 MiB segments per session. Old session directories remain local until explicitly cleaned.
 
 Local validation: the game remained open for 1 h 04 min, including eight complete
 replays (about 33 minutes of active replay). Collection and the launcher ZIP export

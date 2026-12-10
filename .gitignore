@@ -474,3 +474,7 @@ secrets*
 !/gpu/third_party/amd-fsr-sdk24/bin/msvcp140.dll
 !/gpu/third_party/amd-fsr-sdk24/bin/vcruntime140.dll
 !/gpu/third_party/amd-fsr-sdk24/bin/vcruntime140_1.dll
+
+# Player-owned mod packs and local selection.
+/Mods/
+/.so5-mod-state/

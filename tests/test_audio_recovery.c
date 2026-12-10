@@ -57,9 +57,17 @@ int main(void) {
     assert(audio_outputs(outputs,2)==512);
     assert(p->recovery_resets==2 && other->recovery_resets==1);
     assert(SDL_GetAudioStreamQueued(other->stream)==2*bytes);
-    /* Null output does not enqueue or recover. Fast-forward stays silent. */
+    /* Null outputs report a timestamp but must not hide an interruption in PCM. */
+    queued=SDL_GetAudioStreamQueued(p->stream);
     test_now+=1000000000u; assert(audio_output(handle,NULL)==0);
-    assert(p->recovery_resets==2);
+    assert(p->recovery_resets==2 && SDL_GetAudioStreamQueued(p->stream)==queued);
+    uint64_t last_output_us=0;
+    assert(audio_last_time(handle,&last_output_us)==0 && last_output_us==test_now/1000);
+    test_now+=100000000; assert(audio_output(handle,NULL)==0);
+    assert(audio_output(handle,pcm)==512);
+    assert(p->recovery_resets==3 && !p->recovery_failures);
+    assert(SDL_GetAudioStreamQueued(p->stream)==2*bytes);
+    /* Fast-forward stays silent. */
     test_speed=2; assert(audio_output(handle,pcm)==512);
     assert(SDL_GetAudioStreamQueued(p->stream)==0);
     test_speed=1; assert(audio_output(handle,pcm)==512);

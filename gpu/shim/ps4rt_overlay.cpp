@@ -1,3 +1,4 @@
+#include "so5_texture_mods.h"
 #include "../../src/runtime_cheats.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ps4rt_overlay.h"

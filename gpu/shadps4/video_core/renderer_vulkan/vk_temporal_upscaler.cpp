@@ -6,6 +6,7 @@
 
 #include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
+#include "ps4rt_low_vram.h"
 #include "video_core/renderer_vulkan/ui_composition.h"
 
 #include <algorithm>
@@ -404,7 +405,8 @@ bool TemporalUpscaler::OnFrameStart(VAddr display_address) {
         auto& state=Ps4RtSettings::Get();state.scene_preset=Ps4RtScene::ForOutput(state.scene_preset,target_width,target_height,Ps4RtUltrawide::Enabled());
     }
     const int scene_preset=settings.scene_preset;
-    const bool manual_changed=ManualRaster() && settings.native_render_height!=applied_native_height;
+    const int native_height=So5LowVram::NativeHeight(settings.native_render_height.load(),So5LowVram::Enabled());
+    const bool manual_changed=ManualRaster() && native_height!=applied_native_height;
     const bool scene_changed=settings.native_scene && scene_preset!=applied_scene_preset;
     const bool changed = output_changed || scene_changed || manual_changed || applied_preset != preset || active != last_active ||
                          jitter_on != last_jitter || applied_upscaler != upscaler;
@@ -421,7 +423,7 @@ bool TemporalUpscaler::OnFrameStart(VAddr display_address) {
     // On GPUs without D32S8 blit support, UI depth is cleared instead of copied from scene.
     if (!scaled_session) {
         if (settings.CompactGraphicsMenu()) {
-            const auto wanted=Ps4RtScene::RequestedInput(active,scene_preset,ManualRaster()?settings.native_render_height.load():1080,
+            const auto wanted=Ps4RtScene::RequestedInput(active,scene_preset,ManualRaster()?native_height:1080,
                 target_width,target_height,Ps4RtUltrawide::Enabled());
             if(!scene_targets.TrySetSize({wanted.width,wanted.height})) {
                 if(NativeRasterTest()) {
@@ -442,7 +444,7 @@ bool TemporalUpscaler::OnFrameStart(VAddr display_address) {
                 std::printf("Native raster requested: %ux%u -> %ux%u; FSR/DLSS disabled, UI remains at output resolution\n",
                     scene_targets.Size().width,scene_targets.Size().height,target_width,target_height);
             }
-            applied_native_height=settings.native_render_height;
+            applied_native_height=native_height;
         } else {
             scene_targets.SetSize(SceneResolution::ForPreset(active ? preset : 0,
                                                             {target_width,target_height}));

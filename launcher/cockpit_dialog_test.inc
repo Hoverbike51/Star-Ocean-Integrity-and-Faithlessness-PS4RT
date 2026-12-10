@@ -1,3 +1,44 @@
+// Exercise the real Logs page and hit testing without launching the game or exporting files.
+int logs_layout_test() {
+    GdiplusStartupInput input;
+    if (GdiplusStartup(&app.gdiplus_token, &input, nullptr) != Ok) return 2;
+    app.page = Page::Logs;
+    app.game_identity = GameIdentity::Tested;
+    app.detected_title_id = L"CUSA03219";
+    for (const auto* language : {L"English", L"Français", L"Deutsch", L"日本語"}) {
+        app.launcher_language = language;
+        for (const auto size : {std::pair{1080,640}, std::pair{1580,940}}) {
+            for (const bool tools : {false,true}) {
+                for (const bool stream : {false,true}) {
+                    for (const bool busy : {false,true}) {
+                        app.performance_tools = tools;
+                        app.stream_capture = stream;
+                        app.busy = busy;
+                        Bitmap canvas(size.first, size.second, PixelFormat32bppPARGB);
+                        Graphics g(&canvas);
+                        render_launcher(g, size.first, size.second);
+                        const auto find = [](int id) -> std::optional<RECT> {
+                            for (const auto& [key, box] : app.hits)
+                                if (key == id) return box;
+                            return std::nullopt;
+                        };
+                        const auto log = find(HitExportLogs), stream_log = find(HitExportStreamDiagnostics);
+                        const auto clear = find(HitClearLogs), captures = find(HitOpenPerformanceCaptures);
+                        if (!log || !clear || bool(stream_log) != (stream && !busy) || bool(captures) != tools) return 3;
+                        const auto center = [](const RECT& r) -> POINT {
+                            return {(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+                        };
+                        if (hit_at(center(*log)) != HitExportLogs || log->right > clear->left) return 4;
+                        if (stream_log && (stream_log->bottom > log->top || hit_at(center(*stream_log)) != HitExportStreamDiagnostics)) return 5;
+                        if (captures && captures->top <= log->bottom) return 6;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 // Explicit read-only UI fixture: no update checks, game extraction or owner settings.
 int operation_ui_test(const fs::path& output) {
     fs::create_directories(output);

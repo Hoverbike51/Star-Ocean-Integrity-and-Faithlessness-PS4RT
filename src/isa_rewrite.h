@@ -17,7 +17,7 @@ typedef struct {
     unsigned char *image, *stubs;        /* set by isa_rewrite_apply */
 } IsaTable;
 /* rewritten = jmp + relocated + int3; skipped and unsupported_needed are outside it. */
-typedef struct { uint32_t rewritten, jmp, relocated, int3, skipped, unsupported_needed; } IsaReport;
+typedef struct { uint32_t rewritten, jmp, relocated, int3, skipped, unsupported_needed; unsigned skipped_sets; } IsaReport;
 enum { ISA_STUB_BYTES = 256 };
 
 /* Parses a PS4RTI01 file (spec 4.4). NULL and one stderr line ("ISA: <reason>") when invalid. */

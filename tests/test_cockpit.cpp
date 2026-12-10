@@ -108,7 +108,7 @@ int main(int argc,char** argv) {
     };
     for(const auto size:{ImVec2(1920,1080),ImVec2(1280,720),ImVec2(800,600)}) {
         io.DisplaySize=size;
-        for(int tab=0;tab<7;++tab) {requested_tab=tab;frame();frame();assert(s.menu_tab==tab);}
+        for(int tab=0;tab<8;++tab) {requested_tab=tab;frame();frame();assert(s.menu_tab==tab);}
     }
     const wchar_t* wide_notice=L"Experimental ultrawide: restart the game to change aspect ratio. HUD and movies keep their original proportions.";
     if(language) assert(std::wcscmp(ps4rt_localize(languages[language],wide_notice),wide_notice));
@@ -116,7 +116,7 @@ int main(int argc,char** argv) {
         const int output=Ps4RtOutput::Find(int(size.x),int(size.y));
         Ps4RtUltrawide::session_output=output;s.output_res=output;s.display_mode=Ps4RtGraphics::Windowed;
         s.output_aspect=Ps4RtOutput::Group(output);io.DisplaySize=size;
-        for(int tab:{0,1,6}) {requested_tab=tab;frame();frame();assert(s.output_res==output);}
+        for(int tab:{0,1,6,7}) {requested_tab=tab;frame();frame();assert(s.output_res==output);}
     }
     Ps4RtUltrawide::session_output=-1;s.output_res=3;s.output_aspect=Ps4RtOutput::All;
     io.DisplaySize=ImVec2(800,600);
@@ -128,6 +128,8 @@ int main(int argc,char** argv) {
     requested_tab=2;frame();frame();
     io.AddKeyEvent(ImGuiKey_E,true);frame();frame();assert(s.menu_tab==6);
     io.AddKeyEvent(ImGuiKey_E,false);frame();
+    io.AddKeyEvent(ImGuiKey_E,true);frame();frame();assert(s.menu_tab==7);
+    io.AddKeyEvent(ImGuiKey_E,false);frame();
     io.AddKeyEvent(ImGuiKey_E,true);frame();frame();assert(s.menu_tab==3);
     io.AddKeyEvent(ImGuiKey_E,false);frame();
     if(argc>2) {
@@ -138,7 +140,7 @@ int main(int argc,char** argv) {
             std::memcpy(menu_logo_texture->GetPixels(),logo.rgba.data(),logo.rgba.size());
             ImGui::RegisterUserTexture(menu_logo_texture);menu_logo_size=ImVec2(float(logo.width),float(logo.height));
         }
-        for(int tab=0;tab<7;++tab) {requested_tab=tab;frame();frame();CaptureMenuDrawData(std::string(argv[2])+"-"+std::to_string(tab)+".bmp");}
+        for(int tab=0;tab<8;++tab) {requested_tab=tab;frame();frame();CaptureMenuDrawData(std::string(argv[2])+"-"+std::to_string(tab)+".bmp");}
         requested_tab=2;frame();frame();
         char result[64]{};assert(runtime_cheat_select(7,1,result,sizeof(result))==0);
         for(auto* window:GImGui->Windows)if(window->Active&&std::strstr(window->Name,"##live-controls"))ImGui::SetScrollY(window,window->ScrollMax.y);
@@ -227,5 +229,5 @@ int main(int argc,char** argv) {
     }
     ImGui::DestroyContext();initialized=false;
     std::filesystem::remove(config);
-    std::printf("PASS: native Cockpit seven tabs, three viewport sizes, input navigation and locale %d\n",language);
+    std::printf("PASS: native Cockpit eight tabs, three viewport sizes, input navigation and locale %d\n",language);
 }

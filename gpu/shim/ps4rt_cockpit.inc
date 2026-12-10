@@ -534,6 +534,46 @@ void CockpitTweaks() {
 
 }
 
+void CockpitMods() {
+    static const auto root=So5TextureMods::RuntimeRoot();
+    static So5TextureMods::Snapshot snapshot=So5TextureMods::Scan(root);
+    static bool save_failed=false;
+    ImGui::TextColored(ImVec4(.3f,.85f,1,1),"Mods");
+    ImGui::TextWrapped("%s",Tr(L"Changes apply the next time Star Ocean 5 starts.",
+                               L"Les changements s’appliquent au prochain démarrage de Star Ocean 5."));
+    ImGui::TextWrapped("%s",Tr(L"Use Mods / pack name / Textures for .aif.png files. First pack alphabetically wins conflicts.",
+                               L"Place les .aif.png dans Mods / nom du pack / Textures. En cas de conflit, le premier pack par ordre alphabétique gagne."));
+    if (ImGui::Button(Tr(L"Refresh packs",L"Actualiser les packs"))) {
+        snapshot=So5TextureMods::Scan(root);
+        save_failed=false;
+    }
+    if (save_failed) ImGui::TextWrapped("%s",Tr(L"Could not save the selected change.",L"Impossible d’enregistrer ce changement."));
+    if (snapshot.truncated) ImGui::TextWrapped("%s",Tr(L"Scan limit reached.",L"Limite de lecture atteinte."));
+    if (snapshot.packs.empty()) ImGui::TextDisabled("%s",Tr(L"No packs found.",L"Aucun pack détecté."));
+    ImGui::Spacing();
+    for (std::size_t n=0;n<snapshot.packs.size();++n) {
+        auto& pack=snapshot.packs[n];
+        const auto title=So5TextureMods::Utf8(pack.name);
+        ImGui::PushID(int(n));
+        ImGui::BeginDisabled(!pack.enabled && pack.textures.empty());
+        auto enabled=pack.enabled;
+        const bool changed=ImGui::Checkbox("##enabled",&enabled);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::TextUnformatted(title.c_str());
+        ImGui::TextDisabled("%zu %s / %zu %s / %zu %s",
+            pack.textures.size(),Tr(L"compatible",L"compatibles"),
+            pack.invalid,Tr(L"skipped",L"ignorées"),
+            pack.conflicts,Tr(L"conflicts",L"conflits"));
+        ImGui::PopID();
+        if (changed) {
+            save_failed=!So5TextureMods::Toggle(root,pack.name,enabled);
+            snapshot=So5TextureMods::Scan(root);
+            break;
+        }
+    }
+}
+
 void CockpitPerformance() {
     auto& s=Ps4RtSettings::Get();
     if(BeginRows("##stats-live")) {
@@ -596,8 +636,8 @@ void CockpitMenu() {
     ImGui::SetCursorPosX(ImGui::GetWindowWidth()-ImGui::GetStyle().WindowPadding.x-ImGui::GetFrameHeight());
     if(ImGui::Button("×##close",ImVec2(ImGui::GetFrameHeight(),ImGui::GetFrameHeight()))) keep_open=false;
     ImGui::Separator();
-    // Keep saved IDs stable; Tweaks has its own ID between Cheats and Smoothness.
-    constexpr int order[]={0,1,2,6,3,4,5};
+    // Keep saved IDs stable; Mods follows Tweaks in the display order.
+    constexpr int order[]={0,1,2,6,7,3,4,5};
     constexpr int count=std::size(order);
     if(!ImGui::GetIO().WantTextInput && !cockpit_exit_confirmation) {
         const int step=ImGui::IsKeyPressed(ImGuiKey_GamepadR1,false)||ImGui::IsKeyPressed(ImGuiKey_E,false)?1:
@@ -609,7 +649,7 @@ void CockpitMenu() {
         }
     }
     const float footer=ImGui::GetTextLineHeightWithSpacing()*2+ImGui::GetFrameHeightWithSpacing();
-    const char* tabs[]={Tr(L"Display",L"Affichage"),Tr(L"Image",L"Image"),Tr(L"Cheats",L"Triches"),Tr(L"Smoothness",L"Fluidité"),Tr(L"Controller",L"Manette"),Tr(L"Performance",L"Performances"),Tr(L"Tweaks",L"Ajustements")};
+    const char* tabs[]={Tr(L"Display",L"Affichage"),Tr(L"Image",L"Image"),Tr(L"Cheats",L"Triches"),Tr(L"Smoothness",L"Fluidité"),Tr(L"Controller",L"Manette"),Tr(L"Performance",L"Performances"),Tr(L"Tweaks",L"Ajustements"),"Mods"};
     if(requested_tab>=0) {s.menu_tab=std::clamp(requested_tab,0,count-1);requested_tab=-1;dirty=true;}
     const int columns=ImGui::GetContentRegionAvail().x<850*base_scale?4:count;
     if(ImGui::BeginTable("##cockpit-tabs",columns,ImGuiTableFlags_SizingStretchSame)) {
@@ -637,7 +677,7 @@ void CockpitMenu() {
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(12*base_scale,10*base_scale));
     ImGui::PushID(s.menu_tab.load());
     if(ImGui::BeginChild("##live-controls",ImVec2(0,-footer))) {
-        switch(s.menu_tab.load()) {case 0:CockpitDisplay();break;case 1:CockpitImage();break;case 2:CockpitCheats();break;case 3:CockpitSmoothness();break;case 4:CockpitController();break;case 6:CockpitTweaks();break;default:CockpitPerformance();break;}
+        switch(s.menu_tab.load()) {case 0:CockpitDisplay();break;case 1:CockpitImage();break;case 2:CockpitCheats();break;case 3:CockpitSmoothness();break;case 4:CockpitController();break;case 6:CockpitTweaks();break;case 7:CockpitMods();break;default:CockpitPerformance();break;}
     }
     ImGui::EndChild();ImGui::PopID();ImGui::PopStyleVar();
     ImGui::Separator();

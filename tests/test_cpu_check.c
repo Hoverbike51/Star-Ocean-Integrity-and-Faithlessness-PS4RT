@@ -42,6 +42,20 @@ int main(void) {
     assert(!strcmp(short_output, "S"));
     assert(cpu_missing_fatal((CpuFeatureWords){0}, NULL, 0) == 3);
 
+    char table[96];
+    const unsigned legacy = cpu_missing_rewritable(avx1, NULL, 0);
+    const char boot[] = "G:/Test build/boot-linked.bin";
+    const char sidecar[] = "G:/Test build/boot-linked.bin.isa";
+    const char custom[] = "other.isa";
+    assert(!cpu_rewrite_path(0, 0, NULL, boot, table, sizeof table));
+    assert(!cpu_rewrite_path(0, ~0u, NULL, boot, table, sizeof table));
+    assert(!cpu_rewrite_path(legacy, 0, custom, boot, table, sizeof table));
+    assert(cpu_rewrite_path(legacy, legacy, custom, boot, NULL, 0) == custom);
+    assert(cpu_rewrite_path(legacy, legacy, NULL, boot, table, sizeof sidecar) == table);
+    assert(!strcmp(table, sidecar));
+    assert(!cpu_rewrite_path(legacy, legacy, NULL, boot, table, sizeof sidecar - 1));
+    assert(!cpu_rewrite_path(legacy, legacy, NULL, "", table, sizeof table));
+
     const CpuFeatureWords host = cpu_feature_words();
     const int host_missing = cpu_missing_fatal(host, missing, sizeof missing);
     printf("Live preflight: %s\n", host_missing ? missing : "required instruction sets available");

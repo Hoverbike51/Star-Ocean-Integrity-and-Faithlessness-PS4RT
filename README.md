@@ -1,5 +1,8 @@
+> [!WARNING]
+> **Windows 1.2.0 development build (work in progress).** This branch does not yet include all planned features and fixes. More will be added incrementally.
+> **Source only:** no prebuilt download is published for this development snapshot. To try it, check out `windows-native-devs` and [build it yourself](#building-from-source-on-windows). The release links below point to published builds, not this snapshot.
+
 > [!NOTE]
-> The current Windows source version is **1.1.4**, with complete Essentiel dialogs, guarded exploration leader changes, live widescreen output changes and transition masking. <br>
 > Tested with `Ryzen 9 9950X3D2` CPU with `Radeon RX 9070 XT` GPU running Windows 11 x64 <br>
 > Tested with `Intel i5 7th Gen` CPU with `Nvidia GTX 1050 Ti` GPU running Windows 10 x64 (laptop)
 
@@ -20,7 +23,7 @@
 
 
 
-Version **1.1.4**, for **Windows 10/11 x64**. This branch adapts the game-specific PS4RT
+Development target **1.2.0**, for **Windows 10/11 x64**. This branch adapts the game-specific PS4RT
 compatibility runtime for Star Ocean: Integrity and Faithlessness (PS4).
 It is experimental and has not been validated across a complete playthrough or every PC.
 
@@ -31,7 +34,8 @@ but marked as untested; unrelated titles and PS3 editions are rejected.
 ## Guides and changes
 
 - [Illustrated launcher guide](docs/LAUNCHER_GUIDE.md): setup, saves, video, input, updates and diagnostics.
-- [Illustrated in-game menu guide](docs/IN_GAME_MENU_GUIDE.md): the seven tabs, live settings and preset limits.
+- [Illustrated in-game menu guide](docs/IN_GAME_MENU_GUIDE.md): live settings and preset limits.
+- [Texture mods](docs/TEXTURE_MODS.md): pack layout, texture compatibility, and independent Japanese pack installation.
 - [PDF user guides](launcher/assets/guides/README.txt): separate illustrated editions, including the Quick Start and Glossary.
 - [Complete Windows changelog](CHANGELOG.md): current changes, earlier development stages and known limits.
 - [1.1.4 gameplay verification](docs/RELEASE.md#in-game-verification-for-the-corrective-changes): leader changes, Fidel follow, transitions, battles and audio recovery.
@@ -54,7 +58,7 @@ attaching them. See the [performance capture steps](docs/LAUNCHER_GUIDE.md#perfo
 
 ![sample_cover](docs/images/readme/sample/sample_cover.png)
 
-For a player package, extract the entire folder and double-click **Star Ocean 5 Launcher.exe**.
+For a locally built player folder or an earlier published package, keep the entire folder together and double-click **Star Ocean 5 Launcher.exe**.
 The root executable starts the real launcher in `bin/`. Keep the complete folder together;
 all application DLLs and internal executables are in `bin/`. Assets and player data remain outside it.
 Follow `README-Windows.txt`, included in the player package.
@@ -134,11 +138,11 @@ Players do not need the SDK, Visual Studio, MSYS2 or Python.
 The project uses **CMake + Ninja + clang/MinGW-w64**, because the PS4 guest boundary needs
 System V ABI support and GNU assembly. MSVC is not supported for that boundary.
 
-From a terminal in the checkout:
+From a terminal in the `windows-native-devs` checkout:
 
 ```powershell
 .\build-windows.cmd
-& '.\dist\ps4rt-star-ocean-5-windows-x64-v1.1.4-latest\Star Ocean 5 Launcher.exe'
+& '.\dist\ps4rt-star-ocean-5-windows-x64-v1.2.0-latest\Star Ocean 5 Launcher.exe'
 ```
 
 The CMD build creates a separate, clean player folder without a ZIP by default.
@@ -156,7 +160,7 @@ OK: the native runtime, launcher, extractor and updater are complete without MSY
 ```
 Job is done!
 
-The folder is created under `dist/ps4rt-star-ocean-5-windows-x64-v1.1.4-latest/`.
+The folder is created under `dist/ps4rt-star-ocean-5-windows-x64-v1.2.0-latest/`.
 The name is read from `VERSION`; no user-specific absolute path is stored in the build scripts.
 Keep that entire folder for playing; source files and build intermediates stay in the checkout.
 The root launcher is a small native bootstrap, with no application DLLs at the root.

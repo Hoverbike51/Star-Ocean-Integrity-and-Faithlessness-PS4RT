@@ -8,6 +8,37 @@ the original game's complete source code.
 
 [README](README.md) · [Launcher guide](docs/LAUNCHER_GUIDE.md) · [In-game menu guide](docs/IN_GAME_MENU_GUIDE.md)
 
+## Unreleased - Windows 1.2.0 development
+
+This source-only snapshot is not the final release. Planned features and fixes
+will be added incrementally. See the [Windows build instructions](README.md#building-from-source-on-windows).
+
+- Add a Mods tab to the Windows launcher and the in-game cockpit. Enable HUD
+  texture packs by folder, with shared and language-specific variants. Changes
+  apply on restart; original archives and HUD layout presets are not overwritten.
+- Detect the separately installed Japanese CPK for CUSA03219. Only a Japanese
+  launch loads it; the original English base supplies resources absent from the pack.
+- Stop repeating texture fingerprint work across candidates, retain descriptor
+  caching where no replacement can apply, and correct the observed red/blue
+  channel swap on compatible PNG overrides.
+- Keep the player's saved controller profile. The Japanese Type A diagram uses
+  Circle for confirmation and Cross for cancellation.
+- Recover audio after a long interruption even when an empty submission occurs.
+  Actual Windows sleep/resume is still to be verified.
+- Add an optional Low VRAM mode with a recommendation for adapters below 8 GB
+  of dedicated VRAM. It remains off by default and available on all adapters.
+- Resolve a matching ISA rewrite table beside the prepared game image when the
+  CPU lacks required instructions. Reject unsupported F16C and incomplete
+  mandatory rewrites. Issue #23 remains open pending validation on real AVX1 hardware.
+- Fix the launcher Logs layout: show **Export stream diagnostics** above the
+  console actions instead of covering **Export log**.
+- Prevent Vulkan shadow depth comparisons from being redirected to an associated
+  stencil depth image in Welch's lab (issue #29). Checked in native rendering
+  and with FSR 3.1; DLSS and FSR 4 were not verified.
+- Add regression tests for leader selection around battle entry and Private
+  Actions. These fixtures do not establish coverage of every gameplay scene.
+- The ultrawide blur and stair-stepped edges reported in issue #3 remain open.
+
 ## 1.1.4 — Essentiel dialogs and guarded runtime recovery
 
 - Fix Fidel remaining stationary with the full late-game party during exploration.
