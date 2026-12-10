@@ -2,15 +2,7 @@
 #define PS4RT_RUNTIME_H
 #include <stdint.h>
 #include <stddef.h>
-#ifdef _WIN32
-#include "compat_win.h"
-/* No signals on Windows: the exception handler resumes the thread in ps4rt_longjmp
- * (gpu/shim/ps4rt_toggles.h uses the same buffer type). */
-typedef ps4rt_jmp_buf sigjmp_buf;
-#define sigsetjmp(buffer, save) ps4rt_setjmp(buffer)
-#else
 #include <setjmp.h>
-#endif
 /* Recovery point for speculative guest memory reads on this thread (probe.c fault handler). */
 extern __thread sigjmp_buf *runtime_fault_recover;
 /* Restarts the game (in-game settings menu, render resolution change). */
@@ -34,6 +26,17 @@ void runtime_rwlock_report(void);
 void runtime_set_libc_tls(const void *data, uint64_t filesz, uint64_t memsz);
 void runtime_set_module_tls(uint64_t module, const void *data, uint64_t filesz, uint64_t memsz);
 void runtime_set_procparam(void *param);
+/* Star Ocean: internal render resolution (see runtime_resolution.c). parse: 1 for a supported
+ * size, 0 for none or 1920x1080, -1 for anything else. */
+int runtime_resolution_parse(const char *text, uint32_t *width, uint32_t *height);
+uint64_t runtime_resolution_heap_bytes(uint32_t width, uint32_t height);
+int runtime_resolution_apply(unsigned char *image, uint64_t image_size);
+/* Star Ocean: graphics quality (see runtime_quality.c). parse: 0 max (or none), 1 high, 2 low, -1
+ * for anything else. apply: the quality whose shadow map limit was written, 0 when nothing was
+ * (a refused request is then cleared from the environment). Called before the renderer starts. */
+int runtime_quality_parse(const char *text);
+uint32_t runtime_quality_shadow_limit(int quality);
+int runtime_quality_apply(unsigned char *image, uint64_t image_size);
 void **runtime_application_heap_api(void);
 uintptr_t runtime_thread_resolve(const char *name);
 uintptr_t runtime_fiber_resolve(const char *name);

@@ -9,11 +9,209 @@ import os
 from pathlib import Path
 import shlex
 import sys
+import tempfile
 from prepare import load_sfo, prepare
 from link_modules import link
 from content_profile import prepare as prepare_content
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+# Game language: Star Ocean reads the console's system language at every boot
+# (sceSystemServiceParamGetInt, parameter 1), maps it to a row of its SystemLanguage.csv and mounts
+# that row's text archive. The overlay's choice is therefore the emulated console language, a PS4
+# system language ID (not a game-private index and not a trophy locale). Only languages verified
+# for the EU build (CUSA03219) are offered, in menu order: its text exists in English and French.
+# ID 1 reads the English text archive and ID 2 the French one; both keep the English voices.
+# Every other ID falls back to the game's "Others" row (English); Japanese (0), Korean (9) and
+# Chinese (10) name rows this build's SystemLanguage.csv does not have.
+CONSOLE_LANGUAGES = (
+    (1, 'English'),
+    (2, 'French'),
+)
+DEFAULT_CONSOLE_LANGUAGE = 1  # English (US): what this port always reported before the option
+MAX_SYSTEM_LANGUAGE = 30
+
+# Internal resolutions saved by the in-game menu (gpu/shim/ps4rt_graphics.h Resolutions).
+# 'native' is the game's own 1920x1080 and needs nothing. For the others the runtime makes the
+# game itself render at that size (src/runtime_resolution.c). '540p' renders at 1024x576 as in
+# the Code Fairy port (a height that is a multiple of 8).
+RENDER_RESOLUTIONS = {
+    '720p': '1280x720', '540p': '1024x576', '1440p': '2560x1440', '2160p': '3840x2160',
+    '2560x1080': '2560x1080', '3440x1440': '3440x1440', '3840x1440': '3840x1440',
+    '3840x1080': '3840x1080', '5120x1440': '5120x1440',
+}
+
+
+def _internal_resolution(ini: Path, env: dict) -> None:
+    """Pass the saved internal resolution to the runtime (applied on restart).
+
+    An explicit PS4RT_SO_RESOLUTION from the caller wins. A value this launcher took from the
+    ini on an earlier launch (inherited through "Apply and restart") is not the caller's: it is
+    dropped so the newly saved choice applies.
+    """
+    if env.pop('PS4RT_SO_RESOLUTION_FROM_INI', None):
+        env.pop('PS4RT_SO_RESOLUTION', None)
+    if 'PS4RT_SO_RESOLUTION' in env:
+        return
+    size = RENDER_RESOLUTIONS.get((_ini_value(ini, 'render_resolution') or '').strip().lower())
+    if size:
+        env['PS4RT_SO_RESOLUTION'] = size
+        env['PS4RT_SO_RESOLUTION_FROM_INI'] = '1'
+
+
+# The graphics quality choices of the menu (gpu/shim/ps4rt_graphics.h QualityKeys). 'max' is the
+# game as shipped and needs nothing; for the others the runtime limits the game's shadow maps
+# (src/runtime_quality.c) and the renderer reads the same value.
+GRAPHICS_QUALITIES = ('high', 'low')
+
+
+def _graphics_quality(ini: Path, env: dict) -> None:
+    """Pass the saved graphics quality to the runtime (applied on restart).
+
+    Like the internal resolution: an explicit PS4RT_SO_QUALITY from the caller wins, and a value
+    this launcher took from the ini on an earlier launch is dropped so the newly saved choice
+    applies.
+    """
+    if env.pop('PS4RT_SO_QUALITY_FROM_INI', None):
+        env.pop('PS4RT_SO_QUALITY', None)
+    if 'PS4RT_SO_QUALITY' in env:
+        return
+    quality = (_ini_value(ini, 'graphics_quality') or '').strip().lower()
+    if quality in GRAPHICS_QUALITIES:
+        env['PS4RT_SO_QUALITY'] = quality
+        env['PS4RT_SO_QUALITY_FROM_INI'] = '1'
+
+
+def _language_id(text) -> int | None:
+    """A PS4 system language ID, or None for anything else."""
+    try:
+        value = int(str(text).strip())
+    except ValueError:
+        return None
+    return value if 0 <= value <= MAX_SYSTEM_LANGUAGE else None
+
+
+def _ini_value(path: Path, key: str) -> str | None:
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return None
+    found = None
+    for line in lines:
+        name, sep, value = line.partition('=')
+        if sep and name.strip() == key:
+            found = value.strip()
+    return found
+
+
+def _write_ini_value(path: Path, key: str, value: str, header: str = '') -> None:
+    """Replace (or add) one key, keeping every other line, with an atomic file replacement."""
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except FileNotFoundError:
+        lines = [header] if header else []
+    out, done = [], False
+    for line in lines:
+        if line.partition('=')[0].strip() == key and '=' in line:
+            if not done:
+                out.append(f'{key}={value}')
+            done = True
+        else:
+            out.append(line)
+    if not done:
+        out.append(f'{key}={value}')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write('\n'.join(out) + '\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def _console_language(user_dir: Path, ini: Path, env: dict) -> int:
+    """Choose this launch's console language and tell the runtime and the overlay.
+
+    The emulated console keeps its language in user/console.ini, like a PS4 system setting.
+    ps4rt.ini only carries a pending overlay choice (language=-1 when there is none). A valid
+    pending choice becomes the console language before the game starts and is cleared once it
+    is stored. Without one, an explicit PS4RT_LANGUAGE from the caller wins for this launch only,
+    then the stored console language, then English (US), the port's previous behaviour.
+    """
+    console = user_dir / 'console.ini'
+    names = dict(CONSOLE_LANGUAGES)
+    raw_env = env.pop('PS4RT_LANGUAGE', None)
+    env.pop('PS4RT_LANGUAGE_CHOICES', None)
+    explicit = _language_id(raw_env) if raw_env not in (None, '') else None
+    if raw_env not in (None, '') and explicit is None:
+        print(f'PS4RT: ignoring invalid PS4RT_LANGUAGE={raw_env!r}', flush=True)
+    stored = _language_id(_ini_value(console, 'language') or '')
+    raw_pending = _ini_value(ini, 'language')
+    pending = None
+    if raw_pending is not None:
+        try:
+            pending = int(raw_pending)
+        except ValueError:
+            pending = -2  # damaged: never applied, cleared below
+    active = explicit if explicit is not None else stored
+    if pending is not None and pending != -1:
+        if pending in names:
+            active = pending
+            try:
+                _write_ini_value(console, 'language', str(pending),
+                                 '# Emulated console settings (PS4 system language ID)')
+                stored = pending
+                _write_ini_value(ini, 'language', '-1')
+                print(f'PS4RT: game language set to {names[pending]}', flush=True)
+            except OSError as error:
+                # Use it for this launch; the pending choice stays and is retried next time.
+                print(f'PS4RT: could not store the game language ({error}); '
+                      f'using {names[pending]} for this launch only', flush=True)
+        else:
+            print(f'PS4RT: ignoring unsupported game language {raw_pending!r}', flush=True)
+            try:
+                _write_ini_value(ini, 'language', '-1')
+            except OSError:
+                pass
+    if active is None:
+        active = DEFAULT_CONSOLE_LANGUAGE
+    choices = list(CONSOLE_LANGUAGES)
+    if active not in names:  # a manual override: show it rather than a wrong selection
+        choices.append((active, f'Other (system language {active})'))
+    env['PS4RT_LANGUAGE'] = str(active)
+    env['PS4RT_LANGUAGE_CHOICES'] = '|'.join(f'{i}={label}' for i, label in choices)
+    return active
+
+
+def _achievements(title_id: str, game: Path, user_dir: Path, env: dict) -> None:
+    """Prepare the local trophy catalog (adapted from the Code Fairy port).
+
+    The game still decides every unlock. Text, icons and unlock state live in
+    the runtime user area; the installed game files are only read. A missing
+    or damaged trophy archive must never prevent the game from starting.
+    """
+    from trophy_catalog import prepare_catalog, trophy_language
+    env.pop('PS4RT_TROPHY_CATALOG', None)
+    env['PS4RT_ACHIEVEMENTS_DIR'] = str(user_dir / 'achievements')
+    try:
+        language = int(env.get('PS4RT_LANGUAGE', '1'))
+        language = trophy_language(title_id, user_dir, language)
+        env['PS4RT_TROPHY_LANGUAGE'] = str(language)
+        catalog = prepare_catalog(game, user_dir, language)
+        if catalog is not None:
+            env['PS4RT_TROPHY_CATALOG'] = str(catalog)
+    except Exception as error:  # any metadata problem: play without achievements
+        print(f'Achievements unavailable: {error}', flush=True)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--game', type=Path,
@@ -21,7 +219,7 @@ def main(argv=None) -> int:
     parser.add_argument('--data-dir', type=Path,
                         help='Optional private folder for this title, including saves and settings')
     parser.add_argument('--prepare-only', action='store_true')
-    parser.add_argument('--upscaler', choices=('off', 'fsr3', 'fsr4'),
+    parser.add_argument('--upscaler', choices=('off', 'fsr1', 'fsr3', 'fsr4'),
                         help='Override the saved graphics setting for this launch')
     parser.add_argument('--output-resolution', choices=('1080', '1440', '4k'))
     args = parser.parse_args(argv)
@@ -76,12 +274,17 @@ def main(argv=None) -> int:
         env.pop(key, None)
     # Start with the known working runtime behavior; future ports adapt it in-source.
     # Do not force PS4RT_ASYNC_SHADERS here: the in-game menu writes its
-    # choice to out/<title_id>/ps4rt.ini. New configs default to Sync.
+    # choice to out/<title_id>/ps4rt.ini. New configs default to asynchronous compilation.
     env.update(PS4RT_BC6_FLOAT='unsigned', PS4RT_TRANSITION_SNAPSHOT='1',
                PS4RT_OBJECT_MOTION='0', PS4RT_FSR1='0',
                PS4RT_PARTIAL_HEIGHT_VIEWS='0')
     env['PS4RT_GPU_USER_DIR'] = str(gpu_user)
     env['PS4RT_CONFIG'] = str(out / 'ps4rt.ini')
+    _internal_resolution(out / 'ps4rt.ini', env)
+    _graphics_quality(out / 'ps4rt.ini', env)
+    # Before the trophy catalog: trophy text follows the console language.
+    _console_language(user_dir, out / 'ps4rt.ini', env)
+    _achievements(title_id, game, user_dir, env)
     # Restart through the player launcher, preserving the selected game and options.
     # The raw runtime cannot reconstruct --game once Python execs it.
     restart = [sys.executable, str(Path(__file__).resolve()), '--game', str(game)]

@@ -14,6 +14,8 @@
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "video_core/renderer_vulkan/vk_object_motion.h"
 #include "video_core/renderer_vulkan/vk_draw_pipe.h"
+#include "video_core/renderer_vulkan/star_ocean_fill.h"
+#include "video_core/renderer_vulkan/star_ocean_layers.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
@@ -123,9 +125,11 @@ public:
     /// Stage A: guest memory the recording thread will write for work handed to it (storage
     /// buffers, DMA, WriteData, fences); constants overlapping it are bound there, not copied here.
     void NotePendingGpuWrite(VAddr address, u64 size);
-    /// Before a guest-visible write: fences deferred earlier are written first.
+    /// Before a guest-visible write: fences deferred earlier are written first, and shader
+    /// translations have read the guest memory they need (GuestReads).
     void WaitDeferredSignals() {
         scheduler.WaitDeferredSignals();
+        GuestReads::Wait();
     }
     /// Runs `signal` after the guest memory copies issued so far, without waiting here.
     void SignalAfterHostCopies(std::function<void()> signal) {
@@ -202,6 +206,8 @@ private:
     void DepthStencilCopy(bool is_depth, bool is_stencil);
     void EliminateFastClear();
 
+    /// ps4rt: pixel passes that write images at their own pixel read FragCoord minus the jitter.
+    void ScreenPassJitter(const GraphicsPipeline* pipeline);
     void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
     void UpdateViewportScissorState() const;
     void UpdateDepthStencilState() const;
@@ -341,6 +347,22 @@ private:
     bool gbuffer_draw = false;
     std::unique_ptr<TemporalUpscaler> upscaler; // ps4rt: FSR (docs/upscaler.md)
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
+    /// x, width of viewport 0 for a movie, the transition picture, a background, the loading
+    /// screen's corner art or a prompt on a wide screen (width 0: the game's own viewport).
+    std::array<float, 2> wide_viewport{};
+    /// The draw being recorded binds the game's screen-transition picture (a saved snapshot).
+    bool transition_picture{};
+    /// Wide screens: full-canvas pictures stretched as backgrounds (star_ocean_fill.h).
+    Vulkan::StarOceanFill::Backgrounds backgrounds;
+    /// Wide screens: the loading screen's corner art, drawn in the screen's corner.
+    Vulkan::StarOceanFill::EdgeArt edge_art;
+    /// Wide screens: the prompts hung off the right edge, drawn against the screen's edge.
+    Vulkan::StarOceanFill::EdgeTabs edge_tabs;
+    /// Wide screens: layers held in front of the camera, widened (star_ocean_layers.h).
+    Vulkan::StarOceanLayers::HeldLayers held_layers;
+    /// The draw being bound is the 2D canvas drawn scaled, art at about its own size
+    /// (star_ocean_fill.h SmoothCanvas): its nearest-filtered textures are sampled linearly.
+    bool smooth_canvas{};
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
     const bool host_markers_enabled;
     const bool guest_markers_enabled;
@@ -439,6 +461,7 @@ private:
         VertexInputs<vk::DeviceSize> host_offsets;
         VertexInputs<vk::DeviceSize> host_sizes;
         VertexInputs<vk::DeviceSize> host_strides;
+        VertexInputs<VAddr> guest_addresses; ///< the game's buffer behind each binding
         u32 num_buffers = 0;
     } vertex_binds;
     struct IndexBind {

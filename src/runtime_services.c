@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "gpu/ps4rtgpu.h"
+#include "gpu/shim/ps4rt_trophy.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,7 +40,6 @@
 #define PLAYGO_BAD_SIZE ((int32_t)0x80B2000B)
 #define PLAYGO_BAD_CHUNK ((int32_t)0x80B2000C)
 #define AUDIO_IN_NOT_OPENED ((int32_t)0x80260109)
-#define TROPHY_INVALID ((int32_t)0x80551604)
 
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int next_id=1;
@@ -138,6 +138,24 @@ static ABI int32_t netctl_nat(uint32_t *info) {
 }
 static ABI int32_t lib_init_id(void) { return new_id(); }
 static ABI int32_t ok_void(void) { return 0; }
+/* After the final movie the game sets the console's video recording info, starts the PS4
+ * broadcast service and switches its permission. Recording and broadcasting are left to the
+ * host (for example OBS): each call is acknowledged, its arguments are not read, and nothing
+ * is recorded or streamed. Without them the port stopped before the ending credits. */
+static ABI int32_t video_recording_set_info(void) {
+    note("video recording metadata acknowledged (console recording unavailable)");
+    return 0;
+}
+static ABI int32_t live_streaming_initialize(uint64_t heap_size) {
+    (void)heap_size;
+    note("live streaming initialization acknowledged (console broadcasting unavailable)");
+    return 0;
+}
+static ABI int32_t live_streaming_enable(int32_t enable) {
+    (void)enable;
+    note("live streaming permission acknowledged (host capture unchanged)");
+    return 0;
+}
 /* Console screenshot configuration only. Capture requests remain unresolved;
  * host F12 screenshots are a separate presenter feature. Retain the overlay
  * parameters without inventing an interpretation of the console origin enum. */
@@ -491,37 +509,32 @@ static ABI int32_t ime_result(uint32_t *result) {
 }
 static ABI int32_t ime_term(void) { memset(&ime,0,sizeof(ime)); return 0; }
 
-/* ---- Trophies: accepted locally, recorded in the log ---- */
+/* ---- Trophies: the game decides every unlock; ps4rt_achievements.cpp persists it ----
+ * Local achievements (adapted from the Code Fairy port): per-user, per-trophy-set state
+ * under PS4RT_ACHIEVEMENTS_DIR, metadata from the launcher's PS4RT_TROPHY_CATALOG. With
+ * no usable catalog the backend keeps this runtime's original accept-and-log contract. */
 static ABI int32_t trophy_context(int32_t *ctx,int32_t user,uint32_t label,uint64_t options) {
-    (void)user; (void)label; (void)options;
-    if (!ctx) return TROPHY_INVALID;
-    *ctx=new_id(); return 0;
+    return ps4rt_trophy_create_context(ctx,user,label,options);
 }
-static ABI int32_t trophy_handle(int32_t *handle) { if (!handle) return TROPHY_INVALID; *handle=new_id(); return 0; }
-static ABI int32_t trophy_register(int32_t ctx,int32_t handle,uint64_t options) { (void)ctx; (void)handle; (void)options; return 0; }
+static ABI int32_t trophy_handle(int32_t *handle) { return ps4rt_trophy_create_handle(handle); }
+static ABI int32_t trophy_register(int32_t ctx,int32_t handle,uint64_t options) {
+    return ps4rt_trophy_register(ctx,handle,options);
+}
 static ABI int32_t trophy_unlock(int32_t ctx,int32_t handle,int32_t id,int32_t *platinum) {
-    (void)ctx; (void)handle;
-    printf("Runtime: trophy %d unlocked\n",id);
-    if (platinum) *platinum=-1;
-    return 0;
+    return ps4rt_trophy_unlock(ctx,handle,id,platinum);
 }
 static ABI int32_t trophy_game_info(int32_t ctx,int32_t handle,void *details,void *data) {
-    (void)ctx; (void)handle;
-    if (details) { uint64_t size; memcpy(&size,details,8); memset((char *)details+8,0,size>8 && size<4096 ? size-8 : 0); }
-    if (data) { uint64_t size; memcpy(&size,data,8); memset((char *)data+8,0,size>8 && size<4096 ? size-8 : 0); }
-    return 0;
+    return ps4rt_trophy_game_info(ctx,handle,details,data);
 }
 static ABI int32_t trophy_info(int32_t ctx,int32_t handle,int32_t id,void *details,void *data) {
-    (void)id; return trophy_game_info(ctx,handle,details,data);
+    return ps4rt_trophy_info(ctx,handle,id,details,data);
 }
-/* Nothing is unlocked on this console: an empty 128-trophy flag set. */
 static ABI int32_t trophy_unlock_state(int32_t ctx,int32_t handle,uint32_t *flags,uint32_t *count) {
-    if (!flags || !count) return TROPHY_INVALID;
-    if (ctx<=0 || handle<=0) return TROPHY_INVALID;
-    memset(flags,0,16); *count=0;
-    return 0;
+    return ps4rt_trophy_unlock_state(ctx,handle,flags,count);
 }
-static ABI int32_t trophy_release(int32_t id) { return id>0 ? 0 : TROPHY_INVALID; }
+static ABI int32_t trophy_abort(int32_t handle) { return ps4rt_trophy_abort(handle); }
+static ABI int32_t trophy_destroy_handle(int32_t handle) { return ps4rt_trophy_destroy_handle(handle); }
+static ABI int32_t trophy_destroy_context(int32_t ctx) { return ps4rt_trophy_destroy_context(ctx); }
 
 /* ---- PlayGo: fully installed package ---- */
 static int playgo_handle, playgo_chunks=-1;
@@ -617,6 +630,9 @@ static ABI int32_t audio_in_open(void) { return AUDIO_IN_NOT_OPENED; }
 
 
 static const RuntimeExport exports[]={
+    {"sceVideoRecordingSetInfo",video_recording_set_info},
+    {"sceGameLiveStreamingInitialize",live_streaming_initialize},
+    {"sceGameLiveStreamingEnableLiveStreaming",live_streaming_enable},
     {"sceScreenShotDisable",screenshot_disable},
     {"sceScreenShotEnable",screenshot_enable},
     {"sceScreenShotSetOverlayImageWithOrigin",screenshot_overlay},
@@ -738,8 +754,8 @@ static const RuntimeExport exports[]={
     {"sceNpTrophyCreateContext",trophy_context}, {"sceNpTrophyCreateHandle",trophy_handle},
     {"sceNpTrophyRegisterContext",trophy_register}, {"sceNpTrophyUnlockTrophy",trophy_unlock},
     {"sceNpTrophyGetGameInfo",trophy_game_info}, {"sceNpTrophyGetTrophyInfo",trophy_info},
-    {"sceNpTrophyGetTrophyUnlockState",trophy_unlock_state}, {"sceNpTrophyAbortHandle",trophy_release},
-    {"sceNpTrophyDestroyHandle",trophy_release}, {"sceNpTrophyDestroyContext",trophy_release},
+    {"sceNpTrophyGetTrophyUnlockState",trophy_unlock_state}, {"sceNpTrophyAbortHandle",trophy_abort},
+    {"sceNpTrophyDestroyHandle",trophy_destroy_handle}, {"sceNpTrophyDestroyContext",trophy_destroy_context},
     {"scePlayGoInitialize",playgo_init}, {"scePlayGoOpen",playgo_open}, {"scePlayGoGetChunkId",playgo_chunk_ids},
     {"scePlayGoGetLocus",playgo_locus}, {"scePlayGoSetInstallSpeed",playgo_speed},
     {"scePlayGoGetInstallSpeed",playgo_get_speed}, {"scePlayGoGetProgress",playgo_progress},

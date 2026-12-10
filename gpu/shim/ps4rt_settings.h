@@ -12,7 +12,9 @@
 namespace Ps4RtSettings {
 
 enum Upscaler : int { UpscalerOff = 0, UpscalerFsr3 = 1, UpscalerFsr4 = 2, UpscalerFsr411 = 3,
-                      UpscalerTaa = 4, UpscalerDlss = 5, UpscalerCount };
+                      UpscalerTaa = 4, UpscalerDlss = 5,
+                      /* Spatial FSR 1 on the scene before the HUD (no motion, no history). */
+                      UpscalerFsr1 = 6, UpscalerCount };
 /// FSR 4 v07 or FSR 4.1.1: the same inputs, settings and placement in the frame.
 inline bool IsFsr4(int upscaler) {
     return upscaler == UpscalerFsr4 || upscaler == UpscalerFsr411;
@@ -20,11 +22,27 @@ inline bool IsFsr4(int upscaler) {
 enum Preset : int { NativeAA = 0, Quality, Balanced, Performance, UltraPerformance, PresetCount };
 enum DebugView : int { DebugNone = 0, DebugReactive = 1, DebugMotion = 2, DebugViewCount };
 
-/// Live output resolutions: the upscaler's output and the UI host targets.
-inline constexpr int OutputWidths[] = {1280, 1920, 2560, 3840};
-inline constexpr int OutputHeights[] = {720, 1080, 1440, 2160};
-inline constexpr int OutputCount = 4;
-inline constexpr int OutputDefault = 1; ///< 1920x1080, the game's own size
+/// FSR output resolutions (live): the upscaler's output and the HUD's host targets (the Sakura
+/// Wars port's list). 0 is Native (FSR anti-aliasing at the internal resolution).
+inline constexpr int OutputWidths[] = {0, 1920, 2560, 3840, 3440, 3840, 5120};
+inline constexpr int OutputHeights[] = {0, 1080, 1440, 2160, 1440, 1440, 1440};
+inline constexpr int OutputCount = 7;
+inline constexpr int OutputNative = 0;
+inline constexpr int OutputDefault = OutputNative;
+
+/// An output can be chosen for an internal resolution when it is larger in both dimensions, at
+/// most 3x (FSR's range), and has the same aspect within 1% (2560x1080 -> 3440x1440 is the only
+/// inexact pair). Native always.
+bool OutputAllowed(int internal_width, int internal_height, int output);
+/// The scene size this launch renders at: the internal resolution (PS4RT_SO_RESOLUTION, applied
+/// by src/runtime_resolution.c), else 1920x1080. Fixed for the run (Load).
+void SceneSize(int& width, int& height);
+/// The game's display buffer size this launch: the resolution patch creates the screen buffers
+/// and the display view at the scene size, so it is the scene size.
+void GameDisplaySize(int& width, int& height);
+/// The FSR output this frame: the chosen output fitted to the scene's aspect, or the scene size
+/// for Native or a choice that does not fit this launch's internal resolution.
+void FsrOutputSize(int& width, int& height);
 
 struct Values {
     // Star Ocean-derived native-scene path: this template is intentionally game-adaptable.
@@ -53,9 +71,10 @@ struct Values {
     std::atomic<int> display_mode{0};
     std::atomic<bool> vsync{true};
     std::atomic<int> fps_limit{0};
-    // Prefer the visually correct path for a fresh Star Ocean user config.
-    // A saved opt-in enables asynchronous first-use compilation.
-    std::atomic<bool> async_shaders{false};
+    // New shaders and pipelines compile in the background for a fresh Star Ocean user config:
+    // a draw whose pipeline is not ready is left out until it is, instead of the frame stopping
+    // for the compile. A saved opt-out compiles them on the spot (no late draws, stutters).
+    std::atomic<bool> async_shaders{true};
     std::atomic<bool> fsr1{false};
     std::atomic<bool> rcas{true};
     std::atomic<int> rcas_strength{75};
@@ -64,17 +83,38 @@ struct Values {
     std::atomic<bool> rcas_applied{false};
     /// Set by the presenter: the game's image and the window it is shown in, in pixels.
     std::atomic<int> image_width{0}, image_height{0}, window_width{0}, window_height{0};
+    /// Set by the presenter: the game's own display buffer (before FSR), in pixels.
+    std::atomic<int> game_width{0}, game_height{0};
     std::atomic<int> frames_queued{1};
     /// Controller vibration strength in percent; 0 turns it off (runtime_pad.c). Live.
     std::atomic<int> vibration{100};
     // Startup: run.py turns them into patches and environment variables; "Apply and restart".
     std::atomic<int> render_resolution{0};
+    /// The internal resolution this launch runs at (PS4RT_SO_RESOLUTION, applied by
+    /// src/runtime_resolution.c); 0 at the game's own 1920x1080.
+    int internal_width = 0, internal_height = 0;
     std::atomic<int> engine_fps{120};
     std::atomic<bool> deferred_readback{true};
     std::atomic<bool> stale_readback{true};
     /// Ps4RtGraphics::Anisotropies; the samplers read startup_anisotropy.
     std::atomic<int> anisotropy{0};
     int startup_anisotropy = 0;
+    /// Graphics quality (Ps4RtGraphics::Quality) for slower GPUs: High and Low limit the game's
+    /// shadow maps (src/runtime_quality.c) and Low leaves out ambient occlusion
+    /// (star_ocean_quality.h). The game's code is changed while it loads, so a change applies at
+    /// the next launch; startup_graphics_quality is what this launch runs at (PS4RT_SO_QUALITY).
+    std::atomic<int> graphics_quality{0};
+    int startup_graphics_quality = 0;
+    /// The runtime could not apply the saved High or Low (the game's code is not the build the
+    /// option was made for): the launch runs at Max and the menu's row says so.
+    bool graphics_quality_problem = false;
+    /// Game language: the emulated console (PS4 system) language ID this launch started with
+    /// (ps4rt_launch.py sets PS4RT_LANGUAGE and the offered PS4RT_LANGUAGE_CHOICES); -1 when the
+    /// launcher offers no choice. A different selection is only a pending change (ps4rt.ini
+    /// language=) that the launcher applies before the next start; ps4rt.ini never holds the
+    /// current language.
+    std::atomic<int> language{-1};
+    int startup_language = -1;
     /// Set before an "Apply and restart"; cleared once the new launch shows the game. run.py
     /// restores the previous startup options when a launch never cleared it.
     std::atomic<bool> restart_unconfirmed{false};
@@ -114,6 +154,9 @@ Values& Get();
 void Load();
 /// Native-scene provider transition; future ports adapt motion inputs as needed.
 void SetSceneUpscaler(int selected, bool object_motion);
+/// Per-character motion vectors with the temporal upscalers (vertex history of the scene's
+/// depth-writing draws). With camera motion only, FSR 3.1 trails moving characters.
+constexpr bool SceneObjectMotion = true;
 /// Checks the loaded choice before the first frame; unsupported FSR 4 uses FSR 3.1.
 void ConfigureUpscalerSupport(bool fsr4, bool fsr411);
 /// After device creation: DLSS availability; a DLSS setting falls back to FSR 3.1 without it.

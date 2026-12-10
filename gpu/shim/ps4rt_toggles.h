@@ -6,14 +6,6 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
-#ifdef _WIN32
-// ps4rt (Windows): no signals. The loader's exception handler resumes the faulting thread
-// in ps4rt_longjmp (src/compat_win.c: no unwinding through the faulting frames).
-typedef unsigned long long sigjmp_buf[32];
-extern "C" __attribute__((returns_twice)) int ps4rt_setjmp(sigjmp_buf buffer);
-#define sigsetjmp(buffer, save) ps4rt_setjmp(buffer)
-#endif
-
 extern "C" std::uint64_t runtime_disabled_optimizations;
 /// Recovery point for speculative guest memory reads on this thread (runtime_memory.c).
 extern "C" __thread sigjmp_buf* runtime_fault_recover;
@@ -68,6 +60,8 @@ enum : std::uint64_t {
     // On by default (bit set: off): history of a thin feature this jitter phase missed is kept
     // when nothing moves. Static-camera flicker of railings/window bars p99.9 -45% (2026-10-03).
     TaaKeepNearerHistory = 1ull << 55,
+    /// The game's light passes read FragCoord minus the upscaler jitter (Rasterizer::ScreenPassJitter).
+    ScreenPassJitter = 1ull << 56,
     SceneMipBias = 1ull << 57, ///< negative LOD bias of G-buffer samplers at reduced scene sizes
     /// A texture/storage request for the top rows of a cached image (same address and layout)
     /// uses that image, instead of creating and uploading a new one (texture_cache.cpp).

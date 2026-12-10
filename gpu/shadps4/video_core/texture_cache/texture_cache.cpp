@@ -735,7 +735,16 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
         }
         if (!HaveCompatibleOverlapDimensions(image_info, cache_image.info)) {
             // Very likely this kind of overlap is caused by allocation from a pool.
-            if (safe_to_delete) {
+            // A recently used image is normally kept, but not a GPU-written one the guest
+            // has overwritten. Star Ocean rebuilds its environment cube at an offset inside
+            // the freed one; with the old cube still cached, faces of the new cube resolved
+            // to slices of it and the new cube kept faces that were never drawn (NaN
+            // lighting on characters, black squares after bloom).
+            const bool overwritten = IsOverwrittenPoolImage(
+                True(cache_image.flags & ImageFlagBits::GpuModified),
+                True(cache_image.flags & ImageFlagBits::CpuDirty),
+                cache_image.binding.is_bound || cache_image.binding.is_target);
+            if (safe_to_delete || overwritten) {
                 FreeImage(cache_image_id);
             }
             return {merged_image_id, -1, -1};
@@ -912,6 +921,16 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
     if (image_info.guest_address > cache_image.info.guest_address) {
         if (auto mip = image_info.MipOf(cache_image.info); mip >= 0) {
             if (auto slice = image_info.SliceOf(cache_image.info, mip); slice >= 0) {
+                // Not a slice of an image the guest has overwritten (CanHoldTarget): freed,
+                // the target gets an image of its own.
+                if (!CanHoldTarget(binding == BindingType::RenderTarget ||
+                                       binding == BindingType::DepthTarget,
+                                   True(cache_image.flags & ImageFlagBits::GpuModified),
+                                   True(cache_image.flags & ImageFlagBits::CpuDirty),
+                                   cache_image.binding.is_bound || cache_image.binding.is_target)) {
+                    FreeImage(cache_image_id);
+                    return {{}, -1, -1};
+                }
                 return {cache_image_id, mip, slice};
             }
         }
@@ -1273,13 +1292,16 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
         image.info.meta_info.htile_addr = desc.info.meta_info.htile_addr;
     }
 
-    // If there is a stencil attachment, link depth and stencil.
+    // If there is a stencil attachment, link depth and stencil. Another depth image at the
+    // stencil address is left alone (CanBeStencilPlane); a stencil image is made beside it.
     if (desc.info.stencil_addr != 0) {
         ImageId stencil_id{};
         ForEachImageInRegion(desc.info.stencil_addr, desc.info.stencil_size,
-                             [&](ImageId image_id, Image& image) {
-                                 if (image.info.guest_address == desc.info.stencil_addr) {
-                                     stencil_id = image_id;
+                             [&](ImageId candidate_id, Image& candidate) {
+                                 if (candidate.info.guest_address == desc.info.stencil_addr &&
+                                     (candidate_id == image_id ||
+                                      CanBeStencilPlane(candidate.info))) {
+                                     stencil_id = candidate_id;
                                  }
                              });
         if (!stencil_id) {

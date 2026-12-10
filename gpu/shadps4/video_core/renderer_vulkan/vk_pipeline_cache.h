@@ -16,6 +16,8 @@
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_async_compiler.h"
+#include "video_core/renderer_vulkan/vk_repeated_targets.h"
+#include "video_core/renderer_vulkan/vk_saved_pipelines.h"
 
 template <>
 struct std::hash<vk::ShaderModule> {
@@ -101,6 +103,7 @@ struct PipelineSelection {
     GraphicsPipelineKey graphics_key{};
     bool motion = false;
     bool motion_requested = false; ///< settings snapshot for prepared-pipeline validation
+    bool no_motion = false;        ///< select the ordinary variant (a motion one is not ready)
     bool compilation_pending = false;
     // An executing draw must finish selection even if background compilation is busy.
     bool require_complete = false;
@@ -144,6 +147,7 @@ public:
     bool LoadComputePipeline(Serialization::Archive& ar);
     bool LoadGraphicsPipeline(Serialization::Archive& ar);
     bool LoadPipelineStage(Serialization::Archive& ar, size_t stage);
+    void LoadSavedPermutations(Program& program, u64 hash);
 
     const GraphicsPipeline* GetGraphicsPipeline(const DrawIndirectParams params = {},
                                                 const PreparedDraw* prepared = nullptr);
@@ -182,7 +186,8 @@ private:
     bool QueueShader(Program& program, Shader::HwStage stage, Shader::SwStage l_stage,
                      const Shader::ShaderParams& params, Shader::RuntimeInfo runtime_info,
                      Shader::Backend::Bindings binding, size_t permutation, bool initial,
-                     std::optional<Shader::StageSpecialization> specialization = {});
+                     std::optional<Shader::StageSpecialization> specialization = {},
+                     bool saved_slot = false);
     void PublishShaders(bool wait = false);
     void PublishGraphics(bool wait = false);
     void FinishCompilations();
@@ -196,6 +201,12 @@ private:
     void StopWarmUp();
     bool AsyncCompilation() const;
     bool RefreshGraphicsKey(PipelineSelection& sel);
+    bool DrawTargetsRepeat();
+    /// ps4rt: the pipeline of sel.graphics_key from the binary the driver stored in an earlier
+    /// session. Null if it was not saved, or the driver has no binary for it any more (another
+    /// driver version, a shader translated differently): the key is then forgotten, and the
+    /// pipeline is built in the background like one never seen instead of compiled on the spot.
+    const GraphicsPipeline* RestoreSaved();
     bool RefreshGraphicsStages(PipelineSelection& sel);
     bool RefreshComputeKey();
 
@@ -203,7 +214,7 @@ private:
                                                    std::string_view ext);
     vk::ShaderModule CompileModule(Shader::Info& info, Shader::RuntimeInfo& runtime_info,
                                    const std::span<const u32>& code, size_t perm_idx,
-                                   Shader::Backend::Bindings& binding);
+                                   Shader::Backend::Bindings& binding, u64& spv_hash);
     const Shader::RuntimeInfo& BuildRuntimeInfo(PipelineSelection& sel, Shader::HwStage stage,
                                                 Shader::SwStage l_stage);
 
@@ -242,6 +253,10 @@ private:
     tsl::robin_map<ComputePipelineKey, std::unique_ptr<ComputePipeline>> compute_pipelines;
     tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> graphics_pipelines;
     PipelineSelection sel{}; ///< GPU thread selection state
+    RepeatedTargets repeated_targets; ///< GPU thread: see DrawTargetsRepeat
+    /// Pipelines earlier sessions saved with their driver binaries (StartOnDemand): built at
+    /// once when a draw first needs them, see vk_saved_pipelines.h.
+    SavedPipelines saved_graphics;
     ComputePipelineKey compute_key{};
     u32 num_new_pipelines{}; // new pipelines added to the cache since the game start
 

@@ -63,9 +63,7 @@ endif()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(XXHASH REQUIRED IMPORTED_TARGET libxxhash)
 pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
-if (NOT WIN32)
-    pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
-endif()
+pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
 find_package(miniz QUIET)
 if (NOT miniz_FOUND)
     set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -149,14 +147,7 @@ set(COMMON
 file(GLOB AVPLAYER CONFIGURE_DEPENDS shadps4/core/libraries/avplayer/*.cpp)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswscale libswresample)
 file(GLOB SHIM_SOURCES CONFIGURE_DEPENDS shim/*.cpp shim/*/*.cpp)
-# Windows: a DLL cannot leave the runtime_* symbols for ps4rt-probe.exe to resolve, so the
-# library is static there and linked into the executable.
-if (WIN32)
-    set(PS4RTGPU_KIND STATIC)
-else()
-    set(PS4RTGPU_KIND SHARED)
-endif()
-add_library(ps4rtgpu ${PS4RTGPU_KIND} ${VIDEO_CORE} ${RECOMPILER} ${COMMON} ${SHIM_SOURCES}
+add_library(ps4rtgpu SHARED ${VIDEO_CORE} ${RECOMPILER} ${COMMON} ${SHIM_SOURCES}
     shadps4/core/libraries/gnmdriver/gnmdriver.cpp
     shadps4/core/libraries/videoout/driver.cpp shadps4/core/libraries/videoout/video_out.cpp
     shadps4/core/libraries/kernel/equeue.cpp shadps4/core/libraries/kernel/event_flag.cpp ${AVPLAYER}
@@ -176,22 +167,12 @@ target_include_directories(ps4rtgpu PRIVATE shim shadps4 ${SHADER_INCLUDE} third
 target_compile_definitions(ps4rtgpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 target_compile_options(ps4rtgpu PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers)
 # Runtime symbols (runtime_memory_*, runtime_process_*) resolve against ps4rt-probe.
-if (NOT WIN32)
-    target_link_options(ps4rtgpu PRIVATE -Wl,--allow-shlib-undefined)
-endif()
+target_link_options(ps4rtgpu PRIVATE -Wl,--allow-shlib-undefined)
 target_link_libraries(ps4rtgpu PRIVATE ffx-vulkan::portable ffx-vulkan::fsr4-v07-vulkan)
 target_link_libraries(ps4rtgpu PUBLIC Vulkan::Headers fmt::fmt Boost::headers magic_enum::magic_enum
     tsl::robin_map GPUOpen::VulkanMemoryAllocator PkgConfig::XXHASH PkgConfig::SDL3 PkgConfig::FFMPEG miniz::miniz Zydis::Zydis sirit)
 target_include_directories(ps4rtgpu PRIVATE third_party/xbyak)
-if (WIN32)
-    # Guest code is entered with the System V ABI; NOMINMAX/WIN32_LEAN_AND_MEAN keep
-    # <windows.h> out of the way of std::min/max and the Vulkan/SDL headers.
-    target_compile_definitions(ps4rtgpu PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_compile_options(ps4rtgpu PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/shim/ps4rt_win_compat.h)
-    target_link_libraries(ps4rtgpu PUBLIC Vulkan::Vulkan ws2_32 bcrypt ntdll synchronization winmm pdh)
-else()
-    target_link_libraries(ps4rtgpu PUBLIC PkgConfig::X11)
-endif()
+target_link_libraries(ps4rtgpu PUBLIC PkgConfig::X11)
 
 
 # Focused regressions for the shipped title's rendering and transition fixes.
@@ -221,6 +202,24 @@ target_include_directories(image-subresource-test PRIVATE shim shadps4 third_par
 target_compile_options(image-subresource-test PRIVATE -UNDEBUG -fPIC)
 target_link_libraries(image-subresource-test PRIVATE ps4rtgpu)
 add_test(NAME image-subresource COMMAND image-subresource-test)
+add_executable(pool-reuse-test EXCLUDE_FROM_ALL ../tests/test_pool_reuse.cpp ../tests/test_gpu_runtime_stubs.cpp)
+target_include_directories(pool-reuse-test PRIVATE shim shadps4 third_party/gcn/include)
+target_compile_options(pool-reuse-test PRIVATE -UNDEBUG -fPIC)
+target_link_libraries(pool-reuse-test PRIVATE ps4rtgpu)
+add_test(NAME pool-reuse COMMAND pool-reuse-test)
+add_executable(wide-screen-test EXCLUDE_FROM_ALL ../tests/test_wide_screen.cpp)
+target_include_directories(wide-screen-test PRIVATE shadps4)
+target_compile_options(wide-screen-test PRIVATE -UNDEBUG)
+add_test(NAME wide-screen COMMAND wide-screen-test)
+add_executable(screen-pass-jitter-test EXCLUDE_FROM_ALL ../tests/test_screen_pass_jitter.cpp ../tests/test_gpu_runtime_stubs.cpp)
+target_include_directories(screen-pass-jitter-test PRIVATE shim shadps4 third_party/gcn/include)
+target_compile_options(screen-pass-jitter-test PRIVATE -UNDEBUG -fPIC)
+target_link_libraries(screen-pass-jitter-test PRIVATE ps4rtgpu)
+add_test(NAME screen-pass-jitter COMMAND screen-pass-jitter-test)
+add_executable(repeated-targets-test EXCLUDE_FROM_ALL ../tests/test_repeated_targets.cpp)
+target_include_directories(repeated-targets-test PRIVATE shadps4)
+target_compile_options(repeated-targets-test PRIVATE -UNDEBUG)
+add_test(NAME repeated-targets COMMAND repeated-targets-test)
 add_executable(gpu-workarounds-test EXCLUDE_FROM_ALL ../tests/test_gpu_workarounds.cpp ../tests/test_gpu_runtime_stubs.cpp)
 target_include_directories(gpu-workarounds-test PRIVATE shim shadps4 third_party/gcn/include)
 target_compile_options(gpu-workarounds-test PRIVATE -UNDEBUG -fPIC)
@@ -247,6 +246,39 @@ add_executable(graphics-settings-test EXCLUDE_FROM_ALL ../tests/test_graphics_se
 target_include_directories(graphics-settings-test PRIVATE shim)
 target_compile_options(graphics-settings-test PRIVATE -UNDEBUG)
 add_test(NAME graphics-settings COMMAND graphics-settings-test)
+add_executable(pipeline-binary-policy-test EXCLUDE_FROM_ALL ../tests/test_pipeline_binary_policy.cpp)
+target_include_directories(pipeline-binary-policy-test PRIVATE shadps4)
+target_compile_options(pipeline-binary-policy-test PRIVATE -UNDEBUG)
+add_test(NAME pipeline-binary-policy COMMAND pipeline-binary-policy-test)
+add_executable(guest-reads-test EXCLUDE_FROM_ALL ../tests/test_guest_reads.cpp)
+target_include_directories(guest-reads-test PRIVATE shadps4)
+target_compile_options(guest-reads-test PRIVATE -UNDEBUG -pthread)
+target_link_options(guest-reads-test PRIVATE -pthread)
+add_test(NAME guest-reads COMMAND guest-reads-test)
+add_executable(display-buffers-test EXCLUDE_FROM_ALL ../tests/test_display_buffers.cpp)
+target_include_directories(display-buffers-test PRIVATE shadps4)
+target_compile_options(display-buffers-test PRIVATE -UNDEBUG -pthread)
+target_link_options(display-buffers-test PRIVATE -pthread)
+add_test(NAME display-buffers COMMAND display-buffers-test)
+add_executable(star-ocean-quality-test EXCLUDE_FROM_ALL ../tests/test_star_ocean_quality.cpp)
+target_include_directories(star-ocean-quality-test PRIVATE shadps4 shim)
+target_compile_options(star-ocean-quality-test PRIVATE -UNDEBUG)
+add_test(NAME star-ocean-quality COMMAND star-ocean-quality-test)
+
+# Local achievements (adapted from the Code Fairy port): the shared service and its
+# overlay navigation need no graphics device, guest process or original game files.
+add_executable(achievements-test EXCLUDE_FROM_ALL ../tests/test_achievements.cpp shim/ps4rt_achievements.cpp)
+target_include_directories(achievements-test PRIVATE shim)
+target_compile_options(achievements-test PRIVATE -UNDEBUG)
+add_test(NAME achievements COMMAND achievements-test)
+
+add_executable(achievements-ui-test EXCLUDE_FROM_ALL ../tests/test_achievements_ui.cpp
+    shim/ps4rt_achievements.cpp shim/ps4rt_achievements_ui.cpp
+    third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp
+    third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp)
+target_include_directories(achievements-ui-test PRIVATE shim third_party/imgui)
+target_compile_options(achievements-ui-test PRIVATE -UNDEBUG)
+add_test(NAME achievements-ui COMMAND achievements-ui-test)
 
 set_source_files_properties(../tests/test_display_sample_gpu.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
 
@@ -257,6 +289,8 @@ set_source_files_properties(../tests/test_cpu_image_writeback.cpp PROPERTIES COM
 set_source_files_properties(../tests/test_color_export.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
 
 set_source_files_properties(../tests/test_image_subresource.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
+
+set_source_files_properties(../tests/test_pool_reuse.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
 
 set_source_files_properties(../tests/test_gpu_workarounds.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
 
