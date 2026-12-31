@@ -505,17 +505,51 @@ static ABI int32_t trophy_context(int32_t *ctx,int32_t user,uint32_t label,uint6
 }
 static ABI int32_t trophy_handle(int32_t *handle) { if (!handle) return TROPHY_INVALID; *handle=new_id(); return 0; }
 static ABI int32_t trophy_register(int32_t ctx,int32_t handle,uint64_t options) { (void)ctx; (void)handle; (void)options; return 0; }
+/* Known local SO5 title, only enabled by the launcher after validating its catalogue. */
+static int trophy_so5_enabled(void) {
+    wchar_t count[8];
+    return GetEnvironmentVariableW(L"SO5_TROPHY_COUNT",count,8)==2 && !wcscmp(count,L"41");
+}
+static int trophy_so5_state(char effective[128][21], unsigned char manual[128], int *platinum) {
+    char genuine[128][21],granted[128][21];
+    memset(effective,0,128*21);memset(manual,0,128);*platinum=0;
+    if(!trophy_so5_enabled())return 0;
+    enum TrophyFileResult real=trophy_file_read_env(L"SO5_ACHIEVEMENTS_FILE",genuine);
+    enum TrophyFileResult grant=trophy_file_read_env(L"SO5_TROPHY_GRANTED_FILE",granted);
+    if(real>=TROPHY_FILE_BUSY || grant>=TROPHY_FILE_BUSY)return 0;
+    *platinum=trophy_local_state(genuine,granted,effective);
+    // Portable backups are local display/progress claims, never evidence for Platinum derivation.
+    char portable[128][21];
+    if(trophy_file_read_env(L"SO5_TROPHY_PORTABLE_FILE",portable)<TROPHY_FILE_BUSY) {
+        trophy_portable_overlay(effective,portable);
+    }
+    wchar_t ids[128]={0};
+    DWORD n=GetEnvironmentVariableW(L"SO5_TROPHY_MANUAL_IDS",ids,128);
+    if(n && n<128)trophy_manual_ids(ids,manual);
+    return 1;
+}
 static ABI int32_t trophy_unlock(int32_t ctx,int32_t handle,int32_t id,int32_t *platinum) {
     (void)ctx; (void)handle;
+    if(platinum)*platinum=-1;
+    char before[128][21];unsigned char manual[128];int had_platinum=0;
+    const int so5=trophy_so5_enabled();
+    const int known=trophy_so5_state(before,manual,&had_platinum);
+    if(so5 && (id<0 || id>40 || (id==0 && (!known || !had_platinum))))return 0;
     printf("Runtime: trophy %d unlocked\n",id);
     const enum TrophyFileResult local=trophy_file_note_env(id,L"SO5_ACHIEVEMENTS_FILE");
-    if (local==TROPHY_FILE_SAVED) ps4rtgpu_trophy_unlocked(id);
-    else if (local>=TROPHY_FILE_BUSY) printf("Runtime: local achievement not recorded (status %d)\n",local);
+    if (local==TROPHY_FILE_SAVED && (!known || !before[id][0])) ps4rtgpu_trophy_unlocked(id);
+    if(so5 && known && !had_platinum && id>0 && local==TROPHY_FILE_SAVED) {
+        char after[128][21];int now_platinum=0;
+        if(trophy_so5_state(after,manual,&now_platinum) && now_platinum &&
+           trophy_file_note_env(0,L"SO5_ACHIEVEMENTS_FILE")==TROPHY_FILE_SAVED) {
+            ps4rtgpu_trophy_unlocked(0);if(platinum)*platinum=0;
+        }
+    }
+    if (local>=TROPHY_FILE_BUSY) printf("Runtime: local achievement not recorded (status %d)\n",local);
     enum TrophyFileResult recorded=trophy_file_note(id);
     if (recorded>=TROPHY_FILE_BUSY)
         printf("Runtime: trophy journal not updated (%s); guest result unchanged\n",
             recorded==TROPHY_FILE_BUSY?"writer busy":recorded==TROPHY_FILE_INVALID?"invalid existing JSON":"file I/O failed");
-    if (platinum) *platinum=-1;
     return 0;
 }
 /* Crowbar's trophy test profile (crowbar-sdk 1.3): the same unlock as the game's call. */
@@ -535,16 +569,42 @@ static ABI int32_t trophy_game_info(int32_t ctx,int32_t handle,void *details,voi
     (void)ctx; (void)handle;
     if (details) { uint64_t size; memcpy(&size,details,8); memset((char *)details+8,0,size>8 && size<4096 ? size-8 : 0); }
     if (data) { uint64_t size; memcpy(&size,data,8); memset((char *)data+8,0,size>8 && size<4096 ? size-8 : 0); }
+    char effective[128][21];unsigned char manual[128];int platinum=0;
+    if(trophy_so5_state(effective,manual,&platinum)) {
+        /* The complete 41-entry set is fixed for the four supported SO5 game IDs. */
+        static const unsigned char grade[41]={1,4,4,4,4,4,3,2,3,3,3,3,3,3,4,4,4,4,4,3,3,2,4,3,4,4,4,4,4,4,3,4,3,4,3,4,3,4,3,4,3};
+        uint32_t total[5]={0},earned[5]={0};
+        for(unsigned id=0;id<41;++id){++total[grade[id]];if(effective[id][0]||manual[id])++earned[grade[id]];}
+        uint64_t size=0;
+        if(details){memcpy(&size,details,8);if(size==1184){uint32_t counts[]={1,41,total[1],total[2],total[3],total[4]};memcpy((char*)details+8,counts,sizeof(counts));}}
+        if(data){memcpy(&size,data,8);if(size==32){uint32_t n=earned[1]+earned[2]+earned[3]+earned[4];uint32_t counts[]={n,earned[1],earned[2],earned[3],earned[4],n*100/41};memcpy((char*)data+8,counts,sizeof(counts));}}
+    }
     return 0;
 }
 static ABI int32_t trophy_info(int32_t ctx,int32_t handle,int32_t id,void *details,void *data) {
-    (void)id; return trophy_game_info(ctx,handle,details,data);
+    (void)ctx;(void)handle;
+    if(details){uint64_t size;memcpy(&size,details,8);memset((char*)details+8,0,size>8 && size<4096?size-8:0);}
+    if(data){uint64_t size;memcpy(&size,data,8);memset((char*)data+8,0,size>8 && size<4096?size-8:0);}
+    char effective[128][21];unsigned char manual[128];int platinum=0;
+    if(id>=0 && id<=40 && trophy_so5_state(effective,manual,&platinum)) {
+        uint64_t size=0;
+        if(data) {
+            memcpy(&size,data,8);
+            if(size==24) { memcpy((char*)data+8,&id,4); ((unsigned char*)data)[12]=(effective[id][0] || manual[id])?1:0; }
+        }
+    }
+    return 0;
 }
-/* Nothing is unlocked on this console: an empty 128-trophy flag set. */
+/* 128-bit flags, with the size of the known local trophy set (not unlocked count). */
 static ABI int32_t trophy_unlock_state(int32_t ctx,int32_t handle,uint32_t *flags,uint32_t *count) {
     if (!flags || !count) return TROPHY_INVALID;
     if (ctx<=0 || handle<=0) return TROPHY_INVALID;
     memset(flags,0,16); *count=0;
+    char effective[128][21];unsigned char manual[128];int platinum=0;
+    if(trophy_so5_state(effective,manual,&platinum)) {
+        *count=41;
+        for(unsigned id=0;id<41;++id)if(effective[id][0] || manual[id])flags[id>>5]|=(uint32_t)1<<(id&31);
+    }
     return 0;
 }
 static ABI int32_t trophy_release(int32_t id) { return id>0 ? 0 : TROPHY_INVALID; }

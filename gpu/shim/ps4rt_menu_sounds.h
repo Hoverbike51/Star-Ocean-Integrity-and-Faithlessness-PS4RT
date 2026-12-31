@@ -78,6 +78,8 @@ class Player {
     std::array<Sample, unsigned(Cue::Count)> samples_{};
     std::array<std::vector<SDL_AudioStream*>, unsigned(Cue::Count)> voices_{};
     std::array<size_t, unsigned(Cue::Count)> next_voice_{};
+    std::array<Sample,4> trophy_samples_{};
+    std::array<SDL_AudioStream*,4> trophy_voices_{};
     SDL_AudioDeviceID device_ = 0;
     Uint64 last_navigation_ms_ = 0;
     float gain_ = 0.0f;
@@ -99,9 +101,9 @@ class Player {
         return sample;
     }
 
-    static bool LoadSample(const char* directory, Cue cue, Sample& out) {
-        if (!directory || !*directory || !kFilenames[unsigned(cue)]) return false;
-        const std::string path = std::string(directory) + "/" + kFilenames[unsigned(cue)];
+    static bool LoadSample(const char* directory, const char* filename, Sample& out) {
+        if (!directory || !*directory || !filename) return false;
+        const std::string path = std::string(directory) + "/" + filename;
         SDL_AudioSpec spec{};
         Uint8* raw = nullptr;
         Uint32 length = 0;
@@ -122,7 +124,7 @@ class Player {
     }
 
 public:
-    void Init() {
+    void Init(const char* trophy_directory=nullptr) {
         if (initialized_) return;
         initialized_ = true;
         if (const char* setting = std::getenv("PS4RT_MENU_SOUNDS");
@@ -141,7 +143,7 @@ public:
         const char* directory = std::getenv("PS4RT_MENU_SOUND_DIR");
         unsigned recorded_count = 0;
         for (unsigned i = 0; i < unsigned(Cue::Count); ++i) {
-            if (LoadSample(directory, Cue(i), samples_[i])) {
+            if (LoadSample(directory,kFilenames[i],samples_[i])) {
                 ++recorded_count;
             } else {
                 samples_[i] = Synth(Cue(i));
@@ -177,9 +179,30 @@ public:
             device_ = 0;
             return;
         }
+        // These optional WAVs are supplied locally by the owner; missing or invalid
+        // files use the existing synthesized trophy cue, never network access.
+        static constexpr const char* filenames[]={"legacy.wav","legacy-platinum.wav","modern.wav","modern-platinum.wav"};
+        for(unsigned i=0;i<trophy_samples_.size();++i) {
+            auto& sample=trophy_samples_[i];
+            if(!LoadSample(trophy_directory,filenames[i],sample))continue;
+            auto* voice=SDL_CreateAudioStream(&sample.format,nullptr);
+            if(!voice)continue;
+            if(!SDL_BindAudioStream(device_,voice)) {SDL_DestroyAudioStream(voice);continue;}
+            SDL_SetAudioStreamGain(voice,gain_);trophy_voices_[i]=voice;++recorded_count;++streams;
+        }
         SDL_ResumeAudioDevice(device_);
         std::printf("Overlay sounds: ready (%u WAV cues, %u voices, volume %d%%)\n",
                     recorded_count, streams, int(gain_ * 100.0f));
+    }
+
+    void PlayTrophy(int style_base,bool platinum) {
+        if(!device_)return;
+        const int index=style_base+(platinum?1:0);
+        if((style_base==0||style_base==2) && trophy_voices_[index] && !trophy_samples_[index].pcm.empty()) {
+            auto* voice=trophy_voices_[index]; const auto& sample=trophy_samples_[index];
+            SDL_ClearAudioStream(voice);
+            SDL_PutAudioStreamData(voice,sample.pcm.data(),int(sample.pcm.size()));
+        } else Play(Cue::Trophy);
     }
 
     void Play(Cue cue) {

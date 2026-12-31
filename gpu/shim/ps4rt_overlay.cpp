@@ -1,5 +1,8 @@
 #include "so5_texture_mods.h"
 #include "so5_achievements.h"
+#include "so5_local_trophies.h"
+#include "ps4rt_trophy_ui.h"
+#include "../../src/runtime_trophy_file.h"
 #include "../../src/runtime_cheats.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ps4rt_overlay.h"
@@ -75,9 +78,7 @@ std::atomic<u32> background_done{0}, background_total{0};
 std::mutex notice_mutex;
 std::string notice_text;
 std::atomic<s64> notice_until{0}; // steady_clock milliseconds
-std::array<std::atomic<uint64_t>,2> queued_trophies{};
-std::atomic<s64> trophy_until{0};
-std::string trophy_name;
+Ps4RtTrophyUi::Queue queued_trophies;
 bool dirty = false; // settings changed while open: saved on close
 bool focus_graphics = false;
 Ps4RtMenuInput::Controllers menu_controllers;
@@ -670,6 +671,9 @@ void DrawMenuArtInWindow() {
     draw->PopClipRect();
 }
 
+const std::wstring& MenuLanguage();
+s64 NowMs();
+#include "ps4rt_trophy_ui.inc"
 #include "ps4rt_cockpit.inc"
 
 void Menu() {
@@ -747,7 +751,9 @@ void Menu() {
         if (!keep_open) SetOpen(false);
         return;
     }
-    constexpr int TabCount = 4;
+    constexpr int TabCount = 5;
+    if(s.menu_tab>=TabCount) s.menu_tab=0;
+    if(requested_tab>=TabCount) requested_tab=0;
     const ImGuiIO& io = ImGui::GetIO();
     if (!io.WantTextInput) {
         const int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
@@ -760,7 +766,7 @@ void Menu() {
     }
     const float footer = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() * 2.0f;
     if (ImGui::BeginTabBar("##tabs")) {
-        static const char* const tabs[TabCount] = {"Game", "Image", "Performance", "Overlay"};
+        const char* const tabs[TabCount] = {"Game", "Image", "Performance", "Overlay", Tr(L"Achievements",L"Succ\u00e8s")};
         for (int tab = 0; tab < TabCount; ++tab) {
             const ImGuiTabItemFlags flags = requested_tab == tab ? ImGuiTabItemFlags_SetSelected : 0;
             if (!ImGui::BeginTabItem(tabs[tab], nullptr, flags)) {
@@ -775,7 +781,8 @@ void Menu() {
                 case 0: GameTab(); break;
                 case 1: ImageTab(); break;
                 case 2: PerformanceTab(); break;
-                default: OverlayTab(); break;
+                case 3: OverlayTab(); break;
+                default: AchievementsTab(); break;
                 }
             }
             ImGui::EndChild();
@@ -982,57 +989,55 @@ bool NoticeActive() {
 }
 
 bool TrophyToastPending() {
-    if(queued_trophies[0].load(std::memory_order_relaxed) ||
-       queued_trophies[1].load(std::memory_order_relaxed))return true;
-    auto until=trophy_until.load(std::memory_order_relaxed);
-    if(!until)return false;
-    if(until>NowMs())return true;
-    trophy_until.compare_exchange_strong(until,0,std::memory_order_relaxed);
-    return false;
+    return queued_trophies.Pending();
 }
 
 void DrawTrophyToast() {
-    if(loading || menu_open || choice_active || text_entry_active)return;
-    const auto now=NowMs();
-    if(trophy_until.load(std::memory_order_relaxed)<=now) {
-        int id=-1;
-        for(unsigned word=0;word<queued_trophies.size();++word) {
-            const auto bits=queued_trophies[word].load(std::memory_order_relaxed);
-            if(!bits)continue;
-            const unsigned bit=std::countr_zero(bits);
-            queued_trophies[word].fetch_and(~(uint64_t{1}<<bit),std::memory_order_relaxed);
-            id=int(word*64+bit);
-            break;
-        }
-        if(id<0)return;
-        static const auto catalog=[] {
-            const auto* path=_wgetenv(So5Achievements::CatalogEnvironment);
-            return path && *path ? So5Achievements::ReadCatalog(path) : std::nullopt;
-        }();
-        trophy_name=catalog && (*catalog)[id] ? (*catalog)[id]->name :
-            std::string(Tr(L"Trophy",L"Trophée"))+" #"+std::to_string(id);
-        trophy_until.store(now+3500,std::memory_order_relaxed);
-        menu_sounds.Play(Ps4RtMenuSounds::Cue::Trophy);
+    TrophyUi::Event completed{-1,false};
+    const auto frame=queued_trophies.Tick(NowMs(),!(loading||menu_open||choice_active||text_entry_active),&completed);
+    AckTrophy(completed);
+    if(!frame)return;
+    const auto& entry=*TrophyCatalog()[frame->event.id];
+    TrophyUi::Style style=TrophyStyle();
+    if(!GradeTexture(entry.grade,false))style=TrophyUi::Style::Generic;
+    if(frame->started) {
+        TrophyState(true);
+        menu_sounds.PlayTrophy(style==TrophyUi::Style::Legacy?0:style==TrophyUi::Style::Modern?2:-1,entry.grade=='P');
     }
-
+    const float opacity=TrophyUi::Opacity(*frame);
     const auto* viewport=ImGui::GetMainViewport();
-    const float pad=16.0f*base_scale;
-    ImGui::SetNextWindowPos({viewport->WorkPos.x+viewport->WorkSize.x-pad,
-                            viewport->WorkPos.y+pad},ImGuiCond_Always,{1,0});
-    ImGui::SetNextWindowBgAlpha(.94f);
-    ImGui::PushStyleColor(ImGuiCol_Border,IM_COL32(82,207,244,200));
+    const float pad=16.f*base_scale;
+    const bool legacy=style==TrophyUi::Style::Legacy;
+    const float offset=style==TrophyUi::Style::Generic?0.f:(1.f-opacity)*(legacy?90.f:45.f)*base_scale;
+    const float width=std::min(400.f*base_scale,std::max(100.f,viewport->WorkSize.x-2.f*pad));
+    ImGui::SetNextWindowPos({legacy?viewport->WorkPos.x+pad-offset:viewport->WorkPos.x+viewport->WorkSize.x-pad+offset,
+                            viewport->WorkPos.y+pad},ImGuiCond_Always,{legacy?0.f:1.f,0});
+    ImGui::SetNextWindowSize({width,0.f});
+    ImGui::SetNextWindowBgAlpha(.94f*opacity);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha,opacity);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,(style==TrophyUi::Style::Modern?16.f:legacy?2.f:8.f)*base_scale);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,1.f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg,legacy?ImVec4(.14f,.15f,.17f,1):ImVec4(.035f,.055f,.085f,1));
+    ImGui::PushStyleColor(ImGuiCol_Border,style==TrophyUi::Style::Modern?ImVec4(.60f,.70f,.85f,.72f):TrophyGradeColor(entry.grade));
     ImGui::Begin("##so5-achievement-unlocked",nullptr,ImGuiWindowFlags_NoDecoration |
                  ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
                  ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
                  ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoSavedSettings);
-    ImGui::TextColored({.95f,.76f,.40f,1.f},"%s",Tr(L"Achievement unlocked",L"Succès débloqué"));
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+std::min(290.f*base_scale,viewport->WorkSize.x*.55f));
-    ImGui::TextUnformatted(trophy_name.c_str());
-    ImGui::PopTextWrapPos();
+    const float icon=std::min(60.f*base_scale,width*.21f);
+    if(style==TrophyUi::Style::Generic) {
+        DrawGenericTrophy(ImGui::GetCursorScreenPos(),icon,entry.grade);
+        ImGui::Dummy({icon,icon});
+    } else {
+        TrophyIllustration(frame->event.id,entry,true,icon);
+        ImGui::SameLine(0,4*base_scale);TrophyGradeIcon(entry.grade,false,icon*.65f);
+    }
+    ImGui::SameLine();ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(0.f);
+    ImGui::TextColored(TrophyGradeColor(entry.grade),"%s",Tr(L"Achievement unlocked",L"Succ\u00e8s d\u00e9bloqu\u00e9"));
+    ImGui::TextUnformatted(entry.name.c_str());
+    ImGui::PopTextWrapPos();ImGui::EndGroup();
     ImGui::End();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor();
+    ImGui::PopStyleColor(2);ImGui::PopStyleVar(3);
 }
 
 void Notice() {
@@ -1169,8 +1174,8 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     info.Device = instance.GetDevice();
     info.QueueFamily = instance.GetGraphicsQueueFamilyIndex();
     info.Queue = instance.GetGraphicsQueue();
-    // Font atlas plus the save list pictures (up to 33, and a closed list's until freed).
-    info.DescriptorPoolSize = 128;
+    // Font atlas, save pictures, and at most 82 bounded achievement thumbnails + five rank icons.
+    info.DescriptorPoolSize = 256;
     info.MinImageCount = std::max(image_count, 2u);
     info.ImageCount = std::max(image_count, 2u);
     info.UseDynamicRendering = true;
@@ -1210,7 +1215,9 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
             menu_logo_size=ImVec2(float(logo.width),float(logo.height));
         }
     }
-    menu_sounds.Init(); // independent SDL3 stream; failures never prevent opening the menu
+    const auto trophy_sound_directory=TrophyUtf8(TrophyEnv(L"SO5_TROPHY_SOUND_DIR"));
+    menu_sounds.Init(trophy_sound_directory.c_str()); // independent SDL3 stream; failures never prevent opening the menu
+    QueuePendingTrophies();
     overlay_instance = &instance;
     initialized = true;
     std::printf("Overlay: menu ready (Insert or R3+L2)\n");
@@ -1696,7 +1703,8 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent,
 } // namespace Ps4RtOverlay
 
 extern "C" void ps4rtgpu_trophy_unlocked(int32_t id) {
-    if(id<0 || id>=So5Achievements::Limit)return;
-    Ps4RtOverlay::queued_trophies[unsigned(id)/64].fetch_or(uint64_t{1}<<(unsigned(id)%64),
-                                                           std::memory_order_relaxed);
+    Ps4RtOverlay::queued_trophies.Push(id,false);
+}
+extern "C" void ps4rtgpu_trophy_unlocked_imported(int32_t id) {
+    Ps4RtOverlay::queued_trophies.Push(id,true);
 }

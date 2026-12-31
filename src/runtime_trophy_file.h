@@ -92,10 +92,10 @@ static inline enum TrophyFileResult trophy_file_read(const wchar_t *path, char s
     return TROPHY_FILE_UNCHANGED;
 }
 
-static inline enum TrophyFileResult trophy_file_merge(const wchar_t *environment, char incoming[128][21]) {
+static inline enum TrophyFileResult trophy_file_update(const wchar_t *environment, char incoming[128][21], const unsigned char remove[128]) {
     if (!environment || !*environment) return TROPHY_FILE_SKIPPED;
     for (unsigned id=0;id<128;++id)
-        if (incoming[id][0] && (incoming[id][20] || !trophy_timestamp_valid(incoming[id])))
+        if (incoming[id][0] && ((remove && remove[id]) || incoming[id][20] || !trophy_timestamp_valid(incoming[id])))
             return TROPHY_FILE_INVALID;
     DWORD required=GetFullPathNameW(environment,0,NULL,NULL);
     wchar_t *path=required && required<=32700?(wchar_t*)calloc(required,sizeof(wchar_t)):NULL;
@@ -120,9 +120,9 @@ static inline enum TrophyFileResult trophy_file_merge(const wchar_t *environment
     size_t used=13;
     static volatile LONG sequence;
     if (result>=TROPHY_FILE_BUSY) goto done;
-    for (unsigned id=0;id<128;++id) if (incoming[id][0] && !saved[id][0]) {
-        memcpy(saved[id],incoming[id],sizeof(saved[id]));
-        changed=1;
+    for (unsigned id=0;id<128;++id) {
+        if (remove && remove[id] && saved[id][0]) { memset(saved[id],0,sizeof(saved[id])); changed=1; }
+        else if (incoming[id][0] && !saved[id][0]) { memcpy(saved[id],incoming[id],sizeof(saved[id])); changed=1; }
     }
     if (!changed) { result=TROPHY_FILE_UNCHANGED; goto done; }
     result=TROPHY_FILE_IO_ERROR;
@@ -143,6 +143,62 @@ static inline enum TrophyFileResult trophy_file_merge(const wchar_t *environment
     else DeleteFileW(sidecar); /* Only our successfully created temporary file. */
 done:
     CloseHandle(lock); free(sidecar); free(path); return result;
+}
+static inline enum TrophyFileResult trophy_file_merge(const wchar_t *path, char incoming[128][21]) {
+    return trophy_file_update(path,incoming,NULL);
+}
+static inline enum TrophyFileResult trophy_file_remove(const wchar_t *path,const unsigned char remove[128]) {
+    char empty[128][21]={{0}};
+    return trophy_file_update(path,empty,remove);
+}
+static inline enum TrophyFileResult trophy_file_read_env(const wchar_t *key,char saved[128][21]) {
+    memset(saved,0,128*21);
+    DWORD length=GetEnvironmentVariableW(key,NULL,0);
+    if (!length) return TROPHY_FILE_SKIPPED;
+    if (length>32700) return TROPHY_FILE_IO_ERROR;
+    wchar_t *path=(wchar_t*)calloc(length,sizeof(wchar_t));
+    if (!path) return TROPHY_FILE_IO_ERROR;
+    DWORD got=GetEnvironmentVariableW(key,path,length);
+    enum TrophyFileResult result=got && got<length?trophy_file_read(path,saved):TROPHY_FILE_IO_ERROR;
+    free(path); return result;
+}
+/* Local presentation IDs are bounded and strictly parsed. Invalid input is ignored in full. */
+static inline int trophy_manual_ids(const wchar_t *ids,unsigned char flags[128]) {
+    unsigned char parsed[128]={0};
+    memset(flags,0,128);
+    if (!ids || !*ids) return 1;
+    for (;;) {
+        unsigned id=0, digits=0;
+        while (*ids>=L'0' && *ids<=L'9') { if(++digits>2)return 0; id=id*10+(unsigned)(*ids++-L'0'); }
+        if(!digits || id<1 || id>40 || parsed[id])return 0;
+        parsed[id]=1;
+        if(!*ids)break;
+        if(*ids++!=L',' || !*ids)return 0;
+    }
+    memcpy(flags,parsed,128);return 1;
+}
+/* Only actual local gameplay or separately authorized grant state contributes to Platinum.
+ * Manual display choices do not contribute. The earliest persisted timestamps are preserved. */
+static inline int trophy_local_state(char genuine[128][21],char granted[128][21],char effective[128][21]) {
+    memset(effective,0,128*21);
+    int complete=1;
+    for (unsigned i=1;i<=40;++i) {
+        if(genuine[i][0])memcpy(effective[i],genuine[i],21);
+        else if(granted[i][0])memcpy(effective[i],granted[i],21);
+        else complete=0;
+    }
+    if(complete) {
+        if(genuine[0][0])memcpy(effective[0],genuine[0],21);
+        else if(granted[0][0])memcpy(effective[0],granted[0],21);
+        else for(unsigned i=1;i<=40;++i)if(strcmp(effective[i],effective[0])>0)memcpy(effective[0],effective[i],21);
+    }
+    return complete;
+}
+/* Imported local backups may affect view/guest non-Platinum flags, not the
+ * authentic evidence used by trophy_local_state. Never overwrite genuine dates. */
+static inline void trophy_portable_overlay(char effective[128][21], const char portable[128][21]) {
+    for (unsigned id=1; id<=40; ++id)
+        if(!effective[id][0] && portable[id][0])memcpy(effective[id],portable[id],21);
 }
 static inline enum TrophyFileResult trophy_file_note_env(int32_t id, const wchar_t *key) {
     if (id<0 || id>127) return TROPHY_FILE_SKIPPED;

@@ -81,7 +81,7 @@ find "$stage" -name __pycache__ -prune -exec rm -rf {} +
 
 # Game data, settings, captures and developer tracing tools must never enter a player release.
 forbidden=$(find "$stage" \( -iname eboot.bin -o -iname sce_module -o -iname sce_sys \
-    -o -iname savedata -o -iname user -o -iname cache -o -iname '*.log' -o -iname '*.pkg' \
+    -o -iname savedata -o -iname user -o -iname cache -o -iname PS_Trophy -o -iname 'trophy00.trp' -o -iname 'catalogue.binding' -o -iname '*.log' -o -iname '*.pkg' \
     -o -iname '*.sprx' -o -iname '*.prx' -o -iname '*.etl' -o -iname '*.wpaprofile' \
     -o -iname '*.csv' -o -iname 'performance*.json' -o -iname '*settings*.ini' \
     -o -iname '*.ps1' -o -iname '*.cmd' -o -iname '*.py' -o -iname '*.lnk' \

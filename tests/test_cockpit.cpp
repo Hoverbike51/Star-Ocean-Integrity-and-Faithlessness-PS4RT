@@ -11,6 +11,18 @@ int main(int argc,char** argv) {
     SetEnvironmentVariableW(L"SO5_UI_LANGUAGE",languages[language]);
     const auto config=std::filesystem::temp_directory_path()/("so5-cockpit-"+std::to_string(GetCurrentProcessId())+".ini");
     _putenv_s("PS4RT_CONFIG",config.string().c_str());
+    const auto trophy_test=config.parent_path()/ ("so5-cockpit-trophy-"+std::to_string(GetCurrentProcessId()));
+    assert(std::filesystem::create_directory(trophy_test));
+    auto journal=trophy_test/"journal.json",grant=trophy_test/"grant.json",pending=trophy_test/"pending.json";
+    {std::ofstream(journal)<<R"({"unlocked":{"001":"2026-01-01T10:00:00Z"}})";}
+    {std::ofstream(grant)<<R"({"unlocked":{"002":"2026-01-01T10:00:00Z"}})";}
+    {std::ofstream(pending)<<R"({"unlocked":{"002":"2026-01-01T10:00:00Z","004":"2026-01-01T10:00:00Z"}})";}
+    SetEnvironmentVariableW(So5Achievements::JournalEnvironment,journal.c_str());
+    SetEnvironmentVariableW(So5Achievements::CatalogEnvironment,nullptr);
+    SetEnvironmentVariableW(L"SO5_TROPHY_GRANTED_FILE",grant.c_str());
+    SetEnvironmentVariableW(L"SO5_TROPHY_PENDING_FILE",pending.c_str());
+    SetEnvironmentVariableW(L"SO5_TROPHY_MANUAL_IDS",L"3");
+    SetEnvironmentVariableW(L"SO5_TROPHY_STYLE",L"generic");
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();io.IniFilename=nullptr;
     Ps4RtOverlay::ConfigureMenuAppearance();
@@ -21,6 +33,45 @@ int main(int argc,char** argv) {
     s.native_scene=true;s.display_window_modes=Ps4RtOutput::Fitting(3840,2160);
     s.display_fullscreen_modes=s.display_window_modes.load();s.output_res=3;
     using namespace Ps4RtOverlay;
+    assert(TrophyState(true).Total()==3 && !TrophyState().Unlocked(0));
+    for(int id=0;id<TrophyUi::Count;++id)assert(TrophyCatalog()[id]);
+    assert(TrophyState().Unlocked(1)&&TrophyState().Unlocked(2)&&TrophyState().Unlocked(3)&&!TrophyState().Unlocked(4));
+    assert(TrophyUi::ParseIdList("2,3,40").size()==3);
+    for(const char* invalid:{"2,2","-1","41","2,","2,,3","2x"})assert(TrophyUi::ParseIdList(invalid).empty());
+    QueuePendingTrophies();QueuePendingTrophies();
+    TrophyUi::Event completed{-1,false};
+    auto event=queued_trophies.Tick(100,true,&completed);
+    assert(event&&event->started&&event->event.id==2&&event->total==1750&&completed.id==-1);
+    assert(!queued_trophies.Tick(1000,false,&completed)&&queued_trophies.Pending());
+    event=queued_trophies.Tick(2000,true,&completed);assert(event&&event->elapsed==0);
+    for(int ms=2100;ms<=3800;ms+=100)event=queued_trophies.Tick(ms,true,&completed);
+    assert(!event&&completed.id==2&&completed.imported&&!queued_trophies.Pending());
+    AckTrophy(completed);
+    char pending_state[128][21]{};assert(trophy_file_read(pending.c_str(),pending_state)==TROPHY_FILE_UNCHANGED);
+    assert(!pending_state[2][0]&&pending_state[4][0]);
+    assert(queued_trophies.Push(1,false)&&!queued_trophies.Push(1,true));
+    event=queued_trophies.Tick(4000,true,&completed);assert(event&&event->total==3500);
+    for(int ms=4100;ms<=7500;ms+=100)event=queued_trophies.Tick(ms,true,&completed);
+    assert(!event&&completed.id==1&&!completed.imported);
+    assert(TrophyUi::Opacity({{1,false},0,3500,false})==0.f);
+    assert(TrophyUi::Opacity({{1,false},1750,3500,false})==1.f);
+    // Real bounded PNG decode/gray conversion from an isolated fabricated image.
+    const auto png=trophy_test/"sample.png";
+    constexpr unsigned char image_bytes[]={137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1, 8, 6, 0, 0, 0, 244, 34, 127, 138, 0, 0, 0, 14, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240, 31, 4, 1, 16, 248, 3, 253, 78, 149, 193, 111, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130};
+    {std::ofstream file(png,std::ios::binary);file.write(reinterpret_cast<const char*>(image_bytes),sizeof(image_bytes));}
+    TrophyTexture color,gray;
+    LoadTrophyTexture(color,png);LoadTrophyTexture(gray,png,true);
+    assert(color.texture && gray.texture && color.dimensions.x==2 && color.dimensions.y==1);
+    const auto* original=static_cast<const unsigned char*>(color.texture->GetPixels());
+    const auto* grayscale=static_cast<const unsigned char*>(gray.texture->GetPixels());
+    assert(original[0]==255&&original[1]==0&&original[4]==0&&original[5]==255);
+    for(int at:{0,4})assert(grayscale[at]==grayscale[at+1]&&grayscale[at+1]==grayscale[at+2]&&grayscale[at+3]==255);
+    ImGui::UnregisterUserTexture(color.texture);IM_DELETE(color.texture);
+    ImGui::UnregisterUserTexture(gray.texture);IM_DELETE(gray.texture);
+    for(auto key:{L"Achievements",L"PSN order",L"Grade order",L"Hidden achievement",L"Unlocked",L"Locked",L"Achievement unlocked"}) {
+        auto value=ps4rt_localize(languages[language],key);assert(value&&*value);
+        if(language)assert(std::wcscmp(value,key));
+    }
     for (const auto* key : {L"Show GPU model",L"Show CPU model",L"Top center",L"Bottom center",
         L"Spatial anti-aliasing (FXAA)",
         L"Optional SDR edge smoothing, including the HUD. May soften fine details.",
@@ -108,7 +159,7 @@ int main(int argc,char** argv) {
     };
     for(const auto size:{ImVec2(1920,1080),ImVec2(1280,720),ImVec2(800,600)}) {
         io.DisplaySize=size;
-        for(int tab=0;tab<8;++tab) {requested_tab=tab;frame();frame();assert(s.menu_tab==tab);}
+        for(int tab=0;tab<9;++tab) {requested_tab=tab;frame();frame();assert(s.menu_tab==tab);}
     }
     const wchar_t* wide_notice=L"Experimental ultrawide: restart the game to change aspect ratio. HUD and movies keep their original proportions.";
     if(language) assert(std::wcscmp(ps4rt_localize(languages[language],wide_notice),wide_notice));
@@ -116,7 +167,7 @@ int main(int argc,char** argv) {
         const int output=Ps4RtOutput::Find(int(size.x),int(size.y));
         Ps4RtUltrawide::session_output=output;s.output_res=output;s.display_mode=Ps4RtGraphics::Windowed;
         s.output_aspect=Ps4RtOutput::Group(output);io.DisplaySize=size;
-        for(int tab:{0,1,6,7}) {requested_tab=tab;frame();frame();assert(s.output_res==output);}
+        for(int tab:{0,1,6,7,8}) {requested_tab=tab;frame();frame();assert(s.output_res==output);}
     }
     Ps4RtUltrawide::session_output=-1;s.output_res=3;s.output_aspect=Ps4RtOutput::All;
     io.DisplaySize=ImVec2(800,600);
@@ -140,7 +191,7 @@ int main(int argc,char** argv) {
             std::memcpy(menu_logo_texture->GetPixels(),logo.rgba.data(),logo.rgba.size());
             ImGui::RegisterUserTexture(menu_logo_texture);menu_logo_size=ImVec2(float(logo.width),float(logo.height));
         }
-        for(int tab=0;tab<8;++tab) {requested_tab=tab;frame();frame();CaptureMenuDrawData(std::string(argv[2])+"-"+std::to_string(tab)+".bmp");}
+        for(int tab=0;tab<9;++tab) {requested_tab=tab;frame();frame();CaptureMenuDrawData(std::string(argv[2])+"-"+std::to_string(tab)+".bmp");}
         requested_tab=2;frame();frame();
         char result[64]{};assert(runtime_cheat_select(7,1,result,sizeof(result))==0);
         for(auto* window:GImGui->Windows)if(window->Active&&std::strstr(window->Name,"##live-controls"))ImGui::SetScrollY(window,window->ScrollMax.y);
@@ -229,5 +280,7 @@ int main(int argc,char** argv) {
     }
     ImGui::DestroyContext();initialized=false;
     std::filesystem::remove(config);
-    std::printf("PASS: native Cockpit eight tabs, three viewport sizes, input navigation and locale %d\n",language);
+    for(auto file:{journal,grant,pending,png})std::filesystem::remove(file);
+    std::filesystem::remove(trophy_test);
+    std::printf("PASS: native Cockpit nine tabs and trophy queue, three viewport sizes, input navigation and locale %d\n",language);
 }

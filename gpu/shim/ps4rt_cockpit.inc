@@ -645,7 +645,7 @@ void CockpitMenu() {
     if(ImGui::Button("×##close",ImVec2(ImGui::GetFrameHeight(),ImGui::GetFrameHeight()))) keep_open=false;
     ImGui::Separator();
     // Keep saved IDs stable; Mods follows Tweaks in the display order.
-    constexpr int order[]={0,1,2,6,7,3,4,5};
+    constexpr int order[]={0,1,2,6,7,3,4,8,5};
     constexpr int count=std::size(order);
     if(!ImGui::GetIO().WantTextInput && !cockpit_exit_confirmation) {
         const int step=ImGui::IsKeyPressed(ImGuiKey_GamepadR1,false)||ImGui::IsKeyPressed(ImGuiKey_E,false)?1:
@@ -657,9 +657,10 @@ void CockpitMenu() {
         }
     }
     const float footer=ImGui::GetTextLineHeightWithSpacing()*2+ImGui::GetFrameHeightWithSpacing();
-    const char* tabs[]={Tr(L"Display",L"Affichage"),Tr(L"Image",L"Image"),Tr(L"Cheats",L"Triches"),Tr(L"Smoothness",L"Fluidité"),Tr(L"Controller",L"Manette"),Tr(L"Performance",L"Performances"),Tr(L"Tweaks",L"Ajustements"),"Mods"};
+    const char* tabs[]={Tr(L"Display",L"Affichage"),Tr(L"Image",L"Image"),Tr(L"Cheats",L"Triches"),Tr(L"Smoothness",L"Fluidité"),Tr(L"Controller",L"Manette"),Tr(L"Performance",L"Performances"),Tr(L"Tweaks",L"Ajustements"),"Mods",Tr(L"Achievements",L"Succ\u00e8s")};
     if(requested_tab>=0) {s.menu_tab=std::clamp(requested_tab,0,count-1);requested_tab=-1;dirty=true;}
-    const int columns=ImGui::GetContentRegionAvail().x<850*base_scale?4:count;
+    const float tabs_width=ImGui::GetContentRegionAvail().x;
+    const int columns=tabs_width>=1050*base_scale?count:tabs_width>=610*base_scale?5:3;
     if(ImGui::BeginTable("##cockpit-tabs",columns,ImGuiTableFlags_SizingStretchSame)) {
         for(int tab:order) {
             ImGui::TableNextColumn();
@@ -685,7 +686,7 @@ void CockpitMenu() {
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(12*base_scale,10*base_scale));
     ImGui::PushID(s.menu_tab.load());
     if(ImGui::BeginChild("##live-controls",ImVec2(0,-footer))) {
-        switch(s.menu_tab.load()) {case 0:CockpitDisplay();break;case 1:CockpitImage();break;case 2:CockpitCheats();break;case 3:CockpitSmoothness();break;case 4:CockpitController();break;case 6:CockpitTweaks();break;case 7:CockpitMods();break;default:CockpitPerformance();break;}
+        switch(s.menu_tab.load()) {case 0:CockpitDisplay();break;case 1:CockpitImage();break;case 2:CockpitCheats();break;case 3:CockpitSmoothness();break;case 4:CockpitController();break;case 6:CockpitTweaks();break;case 7:CockpitMods();break;case 8:AchievementsTab();break;default:CockpitPerformance();break;}
     }
     ImGui::EndChild();ImGui::PopID();ImGui::PopStyleVar();
     ImGui::Separator();

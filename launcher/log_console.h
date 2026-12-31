@@ -108,7 +108,7 @@ public:
         ApplyColors(window);
         if(font)DeleteObject(font);font=next;font_pixels=pixels;
     }
-    void Show(bool show) {if(window && bool(IsWindowVisible(window))!=show) ShowWindow(window,show?SW_SHOWNA:SW_HIDE);}
+    void Show(bool show) {if(window && bool(GetWindowLongPtrW(window,GWL_STYLE)&WS_VISIBLE)!=show) ShowWindow(window,show?SW_SHOWNA:SW_HIDE);}
     void Place(int x,int y,int width,int height) {
         if(placed.left!=x || placed.top!=y || placed.right!=width || placed.bottom!=height) {
             SetWindowPos(window,nullptr,x,y,std::max(1,width),std::max(1,height),SWP_NOZORDER|SWP_NOACTIVATE);

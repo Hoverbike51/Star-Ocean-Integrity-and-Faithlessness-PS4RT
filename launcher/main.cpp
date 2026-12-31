@@ -23,6 +23,18 @@
 #include "native_tweaks.h"
 #include "../gpu/shim/so5_texture_mods.h"
 #include "../gpu/shim/so5_achievements.h"
+#include "../gpu/shim/so5_local_trophies.h"
+#include "achievement_manual.h"
+#include "achievement_signed_grant.h"
+#if __has_include("achievement_grant_public_key.local.h")
+#include "achievement_grant_public_key.local.h"
+#else
+inline constexpr unsigned char kSo5GrantOwnerPublicKey[] = {0};
+#endif
+#include "achievement_grade_assets.h"
+#include "achievement_dev_exemption.h"
+#include "achievement_portable.h"
+#include "achievement_localized_metadata.h"
 #include "../src/runtime_trophy_file.h"
 #include "../tools/hud/hud_preset_library.h"
 #include "dlss_probe.h"
@@ -101,6 +113,9 @@ constexpr int kMinimizeButton = 500;
 constexpr int kCloseButton = 501;
 constexpr int kBindingHitBase = 3000;
 constexpr int kModHitBase = 9000;
+constexpr int kAchievementHitBase = 12000;
+constexpr int kAchievementSwitchHitBase = 12200;
+constexpr int kAchievementAutoHitBase = 12400;
 
 enum class Page { Home, Game, Cheats, Video, Controls, Advanced, Logs, Tweaks, Mods, Achievements, Count };
 enum class GameIdentity { None, Tested, Untested, Rejected };
@@ -108,7 +123,10 @@ enum class Indicator { Red, Orange, Green };
 enum Hit {
     HitNone, HitClose, HitMinimize,
     HitTweaks, HitMods, HitModsFolder, HitModsRefresh, HitLeaderEnabled, HitCameraFollow, HitHudPreset, HitHudRefresh, HitHudOpenPresets,
-    HitAchievements, HitAchievementsFolder, HitAchievementsRefresh, HitAchievementsImport,
+    HitAchievements, HitAchievementsFolder, HitAchievementsRefresh, HitAchievementsImport, HitAchievementsExport,
+    HitAchievementsEdit, HitAchievementsUnlock, HitAchievementsLock, HitAchievementsAuto, HitAchievementsDone,
+    HitAchievementsPsnOrder, HitAchievementsGradeOrder,
+    HitTrophyPrepare, HitTrophyModern, HitTrophyLegacy, HitTrophyGeneric, HitTrophyAssetsFolder, HitTrophyFallback, HitTrophyCancel,
     HitHome, HitGame, HitCheats, HitCheatsToggle, HitFastForward, HitFastForwardPad, HitVideo, HitControls, HitAdvanced, HitLogs,
     HitFolder, HitPkg, HitPrepare, HitPlay, HitStop,
     HitSaveFolder, HitDefaultSaveFolder, HitOpenSaves, HitBackupToggle,
@@ -128,7 +146,7 @@ enum Hit {
 };
 
 enum class ModalAction { None, ClearCache, CloseIdle, CloseGame, ForceCloseGame, ConfirmExtraction, CancelExtraction,
-                         UpdateOffer, UpdateLink, UpdateProgress, ForceFsr3, UpdateResult, UpdateCheck };
+                         UpdateOffer, UpdateLink, UpdateProgress, ForceFsr3, UpdateResult, UpdateCheck, TrophyPackOptions, TrophySoundOptions, TrophyIconFallback };
 enum class ModalStyle { Essential, Update, UpdateSuccess, Pkg };
 
 struct UpdateEvent {
@@ -159,6 +177,10 @@ struct AppState {
     std::unique_ptr<Image> launcher_icon;
     std::unique_ptr<Image> game_logo;
     std::unique_ptr<Image> save_preview;
+    fs::path save_preview_path;
+    fs::file_time_type save_preview_stamp=fs::file_time_type::min();
+    uintmax_t save_preview_size{};
+    uint64_t save_preview_revision{};
     fs::path root;
     fs::path config;
     std::wstring game_path;
@@ -294,6 +316,11 @@ struct AppState {
     fs::path trophy_directory;
     int trophy_icon_pixels{};
     std::wstring trophy_notice;
+    std::wstring trophy_prepare_notice;
+    bool trophy_work_active=false, trophy_pack_failed=false;
+    So5GradeAssets::Style trophy_style=So5GradeAssets::Style::Modern;
+    bool trophy_style_selected=false;
+    So5GradeAssets::Style trophy_failed_style=So5GradeAssets::Style::Modern;
     So5TextureMods::Snapshot mods;
     std::wstring mods_notice;
     So5Tweaks::Settings tweaks;
@@ -379,7 +406,17 @@ struct DrawingCache {
     } achievements;
     bool canvas_dirty=false;
     bool show_prepared_achievements=false;
-    void Clear() { canvas.reset(); achievements={}; backdrops={}; artwork.clear(); fonts.clear(); }
+    struct NavigationFrame {
+        std::unique_ptr<PaintSurface> surface;
+        std::vector<std::pair<int,RECT>> hits;
+        std::vector<std::wstring> key;
+        int content_bottom{};
+    };
+    std::array<NavigationFrame,int(Page::Count)> navigation;
+    bool show_prepared_navigation=false;
+    uint64_t navigation_epoch=0;
+    bool navigation_presented=false;
+    void Clear() { canvas.reset(); achievements={}; navigation={}; backdrops={}; artwork.clear(); fonts.clear(); }
 } drawing_cache;
 
 constexpr std::array<const wchar_t*, 25> kBindingIniNames = {{
@@ -874,6 +911,7 @@ void save_settings() {
     WritePrivateProfileStringW(L"Launcher", L"GamePath", app.game_path.c_str(), app.config.c_str());
     WritePrivateProfileStringW(L"Launcher", L"SaveRoot", app.save_root.c_str(), app.config.c_str());
     WritePrivateProfileStringW(L"Launcher", L"PkgExtractRoot", app.pkg_extract_root.c_str(), app.config.c_str());
+    WritePrivateProfileStringW(L"Launcher", L"TrophyStyle", !app.trophy_style_selected?L"generic":app.trophy_style==So5GradeAssets::Style::Legacy?L"legacy":L"modern", app.config.c_str());
     WritePrivateProfileStringW(L"Launcher", L"FSR", app.fsr.c_str(), app.config.c_str());
     WritePrivateProfileStringW(L"Launcher", L"Resolution", app.resolution.c_str(), app.config.c_str());
     WritePrivateProfileStringW(L"Launcher", L"TargetDisplay", app.selected_display_id.c_str(), app.config.c_str());
@@ -927,6 +965,9 @@ void load_settings() {
     app.game_path = ini_value(L"Launcher", L"GamePath", L"");
     app.save_root = ini_value(L"Launcher", L"SaveRoot", L"");
     app.pkg_extract_root = ini_value(L"Launcher", L"PkgExtractRoot", L"");
+    const auto trophy_style=ini_value(L"Launcher",L"TrophyStyle",L"generic");
+    app.trophy_style_selected=trophy_style==L"legacy" || trophy_style==L"modern" || trophy_style==L"2023";
+    app.trophy_style=trophy_style==L"legacy"?So5GradeAssets::Style::Legacy:So5GradeAssets::Style::Modern;
     app.fsr = ini_value(L"Launcher", L"FSR", L"FSR 3.1");
     if(app.fsr!=L"FSR 3.1" && app.fsr!=L"FSR 4" && app.fsr!=L"DLSS" && app.fsr!=L"AMD FSR (SDK 2.4)") app.fsr=L"off";
     app.resolution = ini_value(L"Launcher", L"Resolution", L"1920 × 1080");
@@ -1105,7 +1146,7 @@ void show_game_identity_notice() {
     }
 }
 
-std::wstring pick_path(bool folder, const wchar_t* custom_title = nullptr, bool trophy_journal=false) {
+std::wstring pick_path(bool folder, const wchar_t* custom_title = nullptr, bool trophy_journal=false, bool trophy_trp=false, bool trophy_zip=false) {
     IFileOpenDialog* dialog = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&dialog)))) return {};
@@ -1116,7 +1157,11 @@ std::wstring pick_path(bool folder, const wchar_t* custom_title = nullptr, bool 
         (folder ? loc(L"Choisir le dossier du jeu PS4",L"Choose the PS4 game directory") : loc(L"Choisir un fichier PKG",L"Choose a PKG file")));
     COMDLG_FILTERSPEC filter[] = {{L"Paquets PlayStation 4 (*.pkg)", L"*.pkg"}, {L"Tous les fichiers", L"*.*"}};
     COMDLG_FILTERSPEC journal_filter[] = {{L"JSON (*.json)",L"*.json"}};
-    if (!folder && trophy_journal) dialog->SetFileTypes(1,journal_filter);
+    COMDLG_FILTERSPEC trp_filter[] = {{L"PlayStation Trophy Pack (*.trp)",L"*.trp"}};
+    COMDLG_FILTERSPEC zip_filter[] = {{L"ZIP (*.zip)",L"*.zip"}};
+    if (!folder && trophy_zip) dialog->SetFileTypes(1,zip_filter);
+    else if (!folder && trophy_trp) dialog->SetFileTypes(1,trp_filter);
+    else if (!folder && trophy_journal) dialog->SetFileTypes(1,journal_filter);
     else if (!folder) dialog->SetFileTypes(2,filter);
     std::wstring result;
     if (SUCCEEDED(dialog->Show(app.window))) {
@@ -1132,6 +1177,27 @@ std::wstring pick_path(bool folder, const wchar_t* custom_title = nullptr, bool 
     }
     dialog->Release();
     return result;
+}
+
+std::wstring pick_achievement_export_path() {
+    IFileSaveDialog* dialog=nullptr;
+    if(FAILED(CoCreateInstance(CLSID_FileSaveDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog))))return {};
+    DWORD flags{};dialog->GetOptions(&flags);
+    dialog->SetOptions(flags|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_OVERWRITEPROMPT);
+    const COMDLG_FILTERSPEC filter[]={ {L"SO5 JSON (*.json)",L"*.json"} };
+    dialog->SetFileTypes(1,filter);dialog->SetDefaultExtension(L"json");
+    const auto suggested=L"SO5-achievements-"+app.detected_title_id+L".json";
+    dialog->SetFileName(suggested.c_str());dialog->SetTitle(loc(L"Exporter mes succès",L"Export progress"));
+    std::wstring result;
+    if(SUCCEEDED(dialog->Show(app.window))) {
+        IShellItem* item=nullptr;
+        if(SUCCEEDED(dialog->GetResult(&item))) {
+            PWSTR path=nullptr;
+            if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))){result=path;CoTaskMemFree(path);}
+            item->Release();
+        }
+    }
+    dialog->Release();return result;
 }
 
 fs::path save_directory() {
@@ -1153,6 +1219,18 @@ std::wstring read_utf8_field(const std::array<char, 1328>& data, size_t offset, 
     return from_utf8(data.data() + offset, static_cast<int>(length));
 }
 
+void refresh_save_preview(const fs::path& path) {
+    std::error_code ec;
+    const auto stamp=fs::last_write_time(path,ec);
+    const auto size=ec?uintmax_t(0):fs::file_size(path,ec);
+    const bool present=!ec && fs::is_regular_file(path,ec) && !ec;
+    if(path==app.save_preview_path && stamp==app.save_preview_stamp && size==app.save_preview_size &&
+       (app.save_preview || !present))return;
+    if(app.save_preview)std::erase_if(drawing_cache.artwork,[&](const auto& entry){return entry.source==app.save_preview.get();});
+    app.save_preview_path=path;app.save_preview_stamp=stamp;app.save_preview_size=size;
+    app.save_preview=present?So5SavePreview::Load(path):nullptr;
+    ++app.save_preview_revision;
+}
 void load_save_details(const fs::path& save) {
     app.save_title = save.filename().wstring();
     app.save_subtitle.clear();
@@ -1191,8 +1269,7 @@ void load_save_details(const fs::path& save) {
         icon = app.root / "launcher" / "assets" / "saves" / fallback;
         if (!fs::is_regular_file(icon)) icon = app.root / "launcher" / "assets" / "saves" / "ICON0.png";
     }
-    drawing_cache.artwork.clear();
-    app.save_preview=fs::is_regular_file(icon)?So5SavePreview::Load(icon):nullptr;
+    refresh_save_preview(icon);
 }
 
 void refresh_saves() {
@@ -1216,8 +1293,7 @@ void refresh_saves() {
         app.save_detail = loc(L"Une miniature apparaîtra après la première sauvegarde.",L"A preview will appear after the first save.");
         app.save_date.clear();
         fs::path fallback = app.root / "launcher" / "assets" / "saves" / "ICON0.png";
-        drawing_cache.artwork.clear();
-        app.save_preview=fs::is_regular_file(fallback)?So5SavePreview::Load(fallback):nullptr;
+        refresh_save_preview(fallback);
     }
 }
 
@@ -1740,6 +1816,8 @@ void extract_pkg(const fs::path& pkg) {
     }).detach();
 }
 
+struct AchievementLaunchState { std::wstring manual_ids, grade_style, grade_dir, granted_file, pending_file, sound_dir, portable_file, count; };
+AchievementLaunchState achievement_launch_state();
 void run_game(bool prepare_only) {
     if(app.hud_library&&app.hud_library->Snapshot().busy)return;
     refresh_target_display(true);
@@ -1770,6 +1848,7 @@ void run_game(bool prepare_only) {
         append_log(L"Display: no exact Windows/SDL output mode could be verified on the target monitor. Launch cancelled.");
         app.page=Page::Logs;return;
     }
+    const auto trophy_launch=prepare_only?AchievementLaunchState{}:achievement_launch_state();
     write_runtime_settings();
     app.busy = true;
     app.status = prepare_only ? loc(L"Préparation en cours…",L"Preparing…") : loc(L"Démarrage du jeu…",L"Starting game…");
@@ -1796,6 +1875,9 @@ void run_game(bool prepare_only) {
     // a pad connected after launch must work alongside the keyboard without a restart.
     const bool keyboard_only = false;
     std::wstring title_id = app.detected_title_id;
+    const auto launch_catalog=So5Achievements::ResolveLocalCatalog(
+        So5Achievements::Directory(root/L"out/CUSA03219/user",title_id),
+        title_id,std::wstring_view(ui_language));
     const int gpu_index = app.gpu_index;
     const auto* adapter=selected_adapter();
     const std::wstring fsr3_force=fsr3_forced() && adapter?std::wstring(adapter->device_key.begin(),adapter->device_key.end()):L"";
@@ -1807,7 +1889,7 @@ void run_game(bool prepare_only) {
     const auto display_device=std::wstring(app.target_display.info.szDevice);
     const auto aspect=std::to_wstring(app.output_aspect);
     const bool performance_compatibility = app.performance_compatibility;
-    std::thread([prepare_only, game, fsr, resolution, save_root, language, ui_language, keyboard_profile, keyboard_buttons, keyboard_axes, controller_profile, keyboard_only, title_id, root, gpu_index, fsr3_force, performance_capture, automatic_save_backups,display_device,aspect,cheats_enabled,fast_forward,fast_forward_pad,performance_compatibility,stream_capture,low_vram] {
+    std::thread([prepare_only, game, fsr, resolution, save_root, language, ui_language, keyboard_profile, keyboard_buttons, keyboard_axes, controller_profile, keyboard_only, title_id, root, launch_catalog, trophy_launch, gpu_index, fsr3_force, performance_capture, automatic_save_backups,display_device,aspect,cheats_enabled,fast_forward,fast_forward_pad,performance_compatibility,stream_capture,low_vram] {
         DWORD code = 1;
         const fs::path output = root / "out" / "CUSA03219";
         try {
@@ -1883,12 +1965,21 @@ void run_game(bool prepare_only) {
         if(!trophy_dir.empty()) fs::create_directories(trophy_dir,trophy_error);
         if(!trophy_dir.empty() && !trophy_error) {
             set_env(So5Achievements::JournalEnvironment,(trophy_dir/So5Achievements::JournalName).wstring());
-            set_env(So5Achievements::CatalogEnvironment,(trophy_dir/So5Achievements::CatalogName).wstring());
+            set_env(So5Achievements::CatalogEnvironment,launch_catalog.wstring());
         } else {
             set_env(So5Achievements::JournalEnvironment,L"");
             set_env(So5Achievements::CatalogEnvironment,L"");
             append_log(L"Achievements: local journal unavailable for this launch.");
         }
+        set_env(L"SO5_TROPHY_COUNT",trophy_launch.count);
+        set_env(L"SO5_TROPHY_MANUAL_IDS",trophy_launch.manual_ids);
+        set_env(L"SO5_TROPHY_STYLE",trophy_launch.grade_style);
+        set_env(L"SO5_TROPHY_GRADE_DIR",trophy_launch.grade_dir);
+        set_env(L"SO5_TROPHY_SOUND_DIR",trophy_launch.sound_dir);
+        set_env(L"SO5_TROPHY_GRANTED_FILE",trophy_launch.granted_file);
+        set_env(L"SO5_TROPHY_PENDING_FILE",trophy_launch.pending_file);
+        set_env(L"SO5_TROPHY_IMPORTED_IDS",L"");
+        set_env(L"SO5_TROPHY_PORTABLE_FILE",trophy_launch.portable_file);
         set_env(L"PS4RT_GPU_USER_DIR", (user / "gpu").wstring());
         set_env(L"PS4RT_GPU_ID", std::to_wstring(gpu_index));
         set_env(L"SO5_FSR3_FORCE_GPU",fsr3_force);
@@ -2301,9 +2392,9 @@ void draw_home_logo(Graphics& g, REAL width, REAL height) {
 void draw_home(Graphics& g, REAL width, REAL height) {
     const bool valid = !app.pkg_selected && app.game_verified;
     const UiWords w = words();
-    const std::wstring play_label = app.busy ? L"■   STOP" : valid ? std::wstring(L"▶   ") + w.play : w.select_game;
+    const std::wstring play_label = app.trophy_work_active ? loc(L"Annuler la préparation",L"Cancel preparation") : app.busy ? L"■   STOP" : valid ? std::wstring(L"▶   ") + w.play : w.select_game;
     const REAL button_width = std::min<REAL>(390, width * .34f);
-    button(g, app.busy ? HitStop : HitPlay, play_label, (width - button_width) / 2,
+    button(g, app.trophy_work_active ? HitTrophyCancel : app.busy ? HitStop : HitPlay, play_label, (width - button_width) / 2,
            std::max<REAL>(108+home_logo_height(height)+20, height-255), button_width, 78, true);
 
     const REAL dock_x = 28, dock_y = height - 105, dock_width = width - 56, item_width = dock_width / 5.0f;
@@ -2325,28 +2416,30 @@ void draw_home(Graphics& g, REAL width, REAL height) {
     }
 }
 
+void draw_trophy_preparation(Graphics& g,REAL x,REAL top,REAL width);
 void draw_game(Graphics& g, REAL x, REAL y, REAL width, REAL height) {
     page_title(g, loc(L"CONFIGURATION",L"CONFIGURATION"), loc(L"Jeu",L"Game"), x, y, width);
     const REAL top = y + 70, gap = 18, left_width = width * .55f, right_x = x + left_width + gap, right_width = width - left_width - gap;
     card(g, x, top, left_width, 150);
     text(g, loc(L"DOSSIER DU JEU",L"GAME DIRECTORY"), x + 18, top + 12, left_width - 36, 24, 10, Color(255, 113, 147, 165), FontStyleBold);
     text(g, app.game_path.empty() ? loc(L"Aucun dossier sélectionné",L"No directory selected") : app.game_path, x + 18, top + 40, left_width - 36, 34, 12, Color(255, 226, 238, 244));
-    button(g, HitFolder, loc(L"Sélectionner un dossier",L"Select Folder"), x + 18, top + 89, left_width * .48f, 43);
-    button(g, HitPkg, loc(L"Sélectionner un .pkg",L"Select a .pkg"), x + left_width * .52f, top + 89, left_width * .43f, 43);
+    button(g, HitFolder, loc(L"Sélectionner un dossier",L"Select Folder"), x + 18, top + 89, left_width * .48f, 43,false,!app.trophy_work_active);
+    button(g, HitPkg, loc(L"Sélectionner un .pkg",L"Select a .pkg"), x + left_width * .52f, top + 89, left_width * .43f, 43,false,!app.trophy_work_active);
 
-    card(g, x, top + 164, left_width, 210);
-    text(g, loc(L"DOSSIER DES SAUVEGARDES",L"SAVE DIRECTORY"), x + 18, top + 176, left_width - 36, 24, 10, Color(255, 113, 147, 165), FontStyleBold);
+    draw_trophy_preparation(g,x,top+164,left_width);
+    card(g, x, top + 376, left_width, 210);
+    text(g, loc(L"DOSSIER DES SAUVEGARDES",L"SAVE DIRECTORY"), x + 18, top + 388, left_width - 36, 24, 10, Color(255, 113, 147, 165), FontStyleBold);
     const std::wstring save_path = save_directory().lexically_normal().wstring();
-    paragraph(g, save_path, x + 18, top + 204, left_width - 36, 40, 12, Color(255, 226, 238, 244));
-    button(g, HitSaveFolder, loc(L"Modifier",L"Change"), x + 18, top + 248, 122, 42);
-    button(g, HitDefaultSaveFolder, loc(L"Par défaut",L"Default"), x + 151, top + 248, 122, 42, false, !app.save_root.empty());
-    button(g, HitOpenSaves, loc(L"Ouvrir",L"Open"), x + 284, top + 248, 112, 42);
+    paragraph(g, save_path, x + 18, top + 416, left_width - 36, 40, 12, Color(255, 226, 238, 244));
+    button(g, HitSaveFolder, loc(L"Modifier",L"Change"), x + 18, top + 460, 122, 42);
+    button(g, HitDefaultSaveFolder, loc(L"Par défaut",L"Default"), x + 151, top + 460, 122, 42, false, !app.save_root.empty());
+    button(g, HitOpenSaves, loc(L"Ouvrir",L"Open"), x + 284, top + 460, 112, 42);
     toggle_row(g, HitBackupToggle, loc(L"Copie de sécurité automatique des sauvegardes de jeu au lancement",L"Automatic game-save backups at launch"), app.automatic_save_backups,
-               x + 18, top + 300, left_width - 36);
+               x + 18, top + 512, left_width - 36);
 
-    card(g, x, top + 388, left_width, std::max<REAL>(260, height - 458));
-    text(g, loc(L"INFORMATIONS DÉTECTÉES",L"DETECTED INFORMATION"), x + 18, top + 400, left_width - 36, 24, 10, Color(255, 113, 147, 165), FontStyleBold);
-    const REAL info_y = top + 433;
+    card(g, x, top + 600, left_width, std::max<REAL>(260, height - 670));
+    text(g, loc(L"INFORMATIONS DÉTECTÉES",L"DETECTED INFORMATION"), x + 18, top + 612, left_width - 36, 24, 10, Color(255, 113, 147, 165), FontStyleBold);
+    const REAL info_y = top + 645;
     const std::wstring empty_value;
     const bool identified = app.game_identity != GameIdentity::None;
     const std::array<std::pair<std::wstring, std::wstring>, 5> info = {{
@@ -2365,7 +2458,7 @@ void draw_game(Graphics& g, REAL x, REAL y, REAL width, REAL height) {
         text(g, info[i].second, x + 102, row_y, left_width - 120, 23, 10, value_color);
     }
     button(g, HitPrepare, app.prepared ? loc(L"Préparer à nouveau",L"Prepare again") : loc(L"Préparer le jeu",L"Prepare game"),
-           x + 18, top + 575, 190, 38, false,
+           x + 18, top + 787, 190, 38, false,
            !app.busy && !app.pkg_selected && app.game_verified);
 
     card(g, right_x, top, right_width, 500);
@@ -2963,7 +3056,7 @@ void render_launcher(Graphics& g, int width, int height, bool backdrop_copied=fa
     draw_header(g, static_cast<REAL>(width));
     const REAL x = 42, y = kHeaderHeight + 26, content_width = width - 84, content_height = height - y - 34;
     const int page_index = static_cast<int>(app.page);
-    const int required = app.page == Page::Controls ? 1200 : app.page == Page::Game ? 900 :
+    const int required = app.page == Page::Controls ? 1200 : app.page == Page::Game ? 1112 :
                          app.page == Page::Advanced ? 2168 : app.page == Page::Video ? 1000 :
                          app.page == Page::Tweaks ? tweaks_content_height : app.page == Page::Mods ? mods_content_height() : app.page == Page::Cheats ? cheats_content_height() :
                          app.page == Page::Achievements ? achievements_content_height() : 0;
@@ -3007,13 +3100,13 @@ void render_launcher(Graphics& g, int width, int height, bool backdrop_copied=fa
 
 bool achievement_frame_matches(int width,int height) {
     const auto& frame=drawing_cache.achievements;
-    return frame.surface && frame.surface->Fits(width,height) &&
+    return !achievement_edit_mode && frame.surface && frame.surface->Fits(width,height) &&
            frame.catalog==achievement_catalog_generation && frame.journal==achievement_journal_revision &&
            frame.language==app.launcher_language && frame.scroll==app.scroll[int(Page::Achievements)];
 }
 
 void prepare_achievement_frame(int width,int height) {
-    if (!app.trophy_has_catalog || app.modal_visible || app.popup_hit!=HitNone ||
+    if (achievement_edit_mode || !app.trophy_has_catalog || app.modal_visible || app.popup_hit!=HitNone ||
         achievement_frame_matches(width,height)) return;
     DrawingCache::AchievementFrame frame;
     frame.surface=std::make_unique<PaintSurface>(width,height);
@@ -3039,6 +3132,86 @@ void prepare_achievement_frame(int width,int height) {
     drawing_cache.achievements=std::move(frame);
 }
 
+int navigation_id(Page page) {
+    switch(page) {
+    case Page::Home:return HitHome;case Page::Game:return HitGame;case Page::Achievements:return HitAchievements;
+    case Page::Cheats:return HitCheats;case Page::Tweaks:return HitTweaks;case Page::Mods:return HitMods;
+    case Page::Video:return HitVideo;case Page::Controls:return HitControls;case Page::Advanced:return HitAdvanced;
+    case Page::Logs:return HitLogs;default:return HitNone;
+    }
+}
+// Reuse only pages whose complete rendered inputs are stable. No active
+// gameplay/transfers, edited forms, mod scan, or unbounded 4K caches.
+std::optional<std::vector<std::wstring>> navigation_key(int width,int height) {
+    if(width<=0 || height<=0 || int64_t(width)*height>2500000 ||
+       app.modal_visible || app.popup_hit!=HitNone || app.busy || app.game_running ||
+       app.update_running || app.trophy_work_active ||
+       (app.hover!=HitNone && app.hover!=navigation_id(app.page)))return std::nullopt;
+    std::vector<std::wstring> k;
+    auto n=[&](auto value){k.push_back(std::to_wstring(value));};
+    auto s=[&](std::wstring value){k.push_back(std::move(value));};
+    n(drawing_cache.navigation_epoch);n(width);n(height);s(app.launcher_language);
+    n(app.scroll[int(app.page)]);
+    switch(app.page) {
+    case Page::Game:
+        s(app.game_path);s(save_directory().wstring());n(app.game_verified);n(app.pkg_selected);
+        n(app.prepared);n(int(app.game_identity));s(app.detected_game_title);s(app.detected_game_version);
+        s(app.detected_title_id);s(app.detected_region);s(app.status);n(app.automatic_save_backups);
+        s(app.save_title);s(app.save_subtitle);s(app.save_detail);s(app.save_date);n(app.save_preview_revision);
+        s(app.game_language);n(app.game_languages.empty());s(app.trophy_prepare_notice);
+        n(app.trophy_has_catalog);n(int(app.trophy_style));n(achievement_grade_pack_ready);
+        n(app.trophy_pack_failed);n(trophy_work_done.load());n(trophy_work_total.load());break;
+    case Page::Video: {
+        s(gpu_label());s(selected_display_label());n(app.displays.size());s(display_mode_label());
+        n(app.vsync);n(app.fps_limit);n(app.output_aspect);n(available_outputs());s(app.resolution);
+        n(app.window_stretch);n(requested_aspect_projection());n(app.low_vram);
+        const auto* gpu=selected_adapter();n(gpu!=nullptr);if(gpu){n(gpu->dedicated_vram);n(gpu->cpu);}
+        s(fsr_label());s(app.fsr);n(app.native_render_height);n(app.scene_preset);n(app.anisotropy);
+        n(app.async_shaders);n(app.spatial_aa);n(app.vulkan_ok);n(app.shader_cache_present);break;
+    }
+    case Page::Controls:
+        if(app.capture_binding>=0)return std::nullopt;
+        s(controller_label());s(keyboard_profile_label());n(app.capture_binding);
+        for(const auto& binding:app.key_bindings)s(binding);break;
+    case Page::Advanced: {
+        n(app.update_on_start);n(app.update_transfer);s(cache_directory().wstring());
+        n(app.native_preparer_ok);n(app.vulkan_ok);n(app.runtime_present);n(fsr3_forced());
+        const auto* gpu=selected_adapter();n(gpu!=nullptr);
+        if(gpu){n(gpu->fsr3_technical);n(gpu->fsr3_recommended);}
+        n(app.performance_overlay);n(app.overlay_layout);n(app.overlay_fps);n(app.overlay_frametime);
+        n(app.overlay_upscaler);n(app.overlay_gpu);n(app.overlay_cpu);n(app.overlay_ram);n(app.overlay_vram);
+        n(app.overlay_version);n(app.overlay_gpu_model);n(app.overlay_cpu_model);n(app.overlay_cpu_thread);
+        n(app.overlay_scale);n(app.overlay_opacity);s(overlay_corner_label());s(overlay_layout_label());
+        n(app.performance_tools);n(app.stream_capture);n(app.fast_forward);n(app.fast_forward_pad);break;
+    }
+    case Page::Cheats:
+        n(app.game_verified);s(app.detected_title_id);s(app.detected_game_version);n(app.cheats_enabled);
+        n(app.cheat_loading);n(app.cheat_entries.size());
+        for(const auto& e:app.cheat_entries){n(e.builtin);n(e.id);n(e.available);s(from_utf8(e.name.data(),int(e.name.size())));s(from_utf8(e.description.data(),int(e.description.size())));}
+        break;
+    case Page::Tweaks:
+        n(tweaks_supported());n(app.tweaks.leader);n(app.tweaks.camera);n(bool(app.hud_library));
+        n(app.hud_snapshot.busy);n(app.hud_snapshot.entries.empty());n(int(app.hud_snapshot.status));s(app.hud_selection);
+        break;
+    case Page::Logs: {
+        n(app.native_preparer_ok);n(app.vulkan_ok);n(int(app.game_identity));s(app.detected_title_id);
+        n(app.stream_capture);n(app.performance_tools);n(app.performance_capture);
+        n(app.logs_revision.load());n(app.native_logs_revision);
+        n(reinterpret_cast<uintptr_t>(app.log_console.Handle()));
+        n(app.log_scroll_lines);n(app.log_scroll_max);
+        // Rich Edit content/placement remains live; a revision change forces the normal
+        // draw_logs path to place and update it. In the fallback, compare the actual lines.
+        if(!app.log_console.Handle()) {
+            std::lock_guard guard(app.mutex);
+            if(app.logs.size()>2000)return std::nullopt;
+            for(const auto& line:app.logs)s(line);
+        }
+        break;
+    }
+    default:return std::nullopt;
+    }
+    return k;
+}
 void paint(HWND window) {
     if (IsWindowEnabled(app.minimize_button) == (app.modal_visible || app.popup_hit != HitNone)) EnableWindow(app.minimize_button, !app.modal_visible && app.popup_hit == HitNone);
     if (IsWindowEnabled(app.close_button) == (app.modal_visible || app.popup_hit != HitNone)) EnableWindow(app.close_button, !app.modal_visible && app.popup_hit == HitNone);
@@ -3049,6 +3222,23 @@ void paint(HWND window) {
     PAINTSTRUCT ps{}; HDC dc = BeginPaint(window, &ps);
     RECT client{}; GetClientRect(window, &client);
     const bool show_prepared=std::exchange(drawing_cache.show_prepared_achievements,false);
+    const bool nav_requested=std::exchange(drawing_cache.show_prepared_navigation,false);
+    drawing_cache.navigation_presented=false;
+    // Drop old-size frames as a group, limiting memory even during resize.
+    for(auto& frame:drawing_cache.navigation)
+        if(frame.surface&&!frame.surface->Fits(client.right,client.bottom))frame={};
+    const auto nav_key=nav_requested?navigation_key(client.right,client.bottom):std::nullopt;
+    if(nav_key) {
+        const auto& frame=drawing_cache.navigation[int(app.page)];
+        const auto& rect=ps.rcPaint;
+        if(frame.surface && frame.surface->previous && frame.key==*nav_key &&
+           BitBlt(dc,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,frame.surface->dc,rect.left,rect.top,SRCCOPY) && GdiFlush()) {
+            app.log_console.Show(app.page==Page::Logs);app.hits=frame.hits;app.content_bottom=frame.content_bottom;
+            app.ui_scale=launcher_scale(client.right,client.bottom);
+            drawing_cache.canvas_dirty=true;drawing_cache.navigation_presented=true;
+            EndPaint(window,&ps);DeleteObject(dirty);return;
+        }
+    }
     if (show_prepared && !app.modal_visible && app.popup_hit==HitNone && app.page==Page::Achievements &&
         (app.hover==HitNone || app.hover==HitAchievements) && achievement_frame_matches(client.right,client.bottom)) {
         const auto& frame=drawing_cache.achievements;
@@ -3105,6 +3295,18 @@ void paint(HWND window) {
             Graphics target(dc);
             target.DrawImage(canvas->bitmap.get(),Rect(0,0,client.right,client.bottom),
                              0,0,client.right,client.bottom,UnitPixel);
+        }
+        if(nav_requested && ps.rcPaint.left==0 && ps.rcPaint.top==0 &&
+           ps.rcPaint.right==client.right && ps.rcPaint.bottom==client.bottom) {
+            if(auto actual_key=navigation_key(client.right,client.bottom); actual_key && canvas->previous) {
+                DrawingCache::NavigationFrame frame;
+                frame.surface=std::make_unique<PaintSurface>(client.right,client.bottom);
+                if(frame.surface->previous && BitBlt(frame.surface->dc,0,0,client.right,client.bottom,
+                    canvas->dc,0,0,SRCCOPY)&&GdiFlush()) {
+                    frame.key=std::move(*actual_key);frame.hits=app.hits;frame.content_bottom=app.content_bottom;
+                    drawing_cache.navigation[int(app.page)]=std::move(frame);
+                }
+            }
         }
         if (app.game_verified && (resized || app.trophy_directory!=achievement_directory() ||
             (app.page!=Page::Achievements && app.trophy_has_catalog &&
@@ -3547,8 +3749,14 @@ void apply_selector(int index) {
         app.selected_display_id=index==0?L"":app.displays.at(size_t(index-1)).id;
         refresh_target_display(); write_runtime_settings(); break;
     case HitOutputAspect:
-        for(int aspect=0;aspect<Ps4RtOutput::AspectCount;++aspect)
+        for(int aspect=0;aspect<Ps4RtOutput::AspectCount;++aspect) {
             if(value==output_aspect_label(aspect)) app.output_aspect=aspect;
+            if(aspect==Ps4RtOutput::Ratio24_9 &&
+               value==output_aspect_label(aspect)+loc(L" (fenêtré)",L" (windowed)")) {
+                app.output_aspect=aspect;
+                app.display_mode=L"windowed";
+            }
+        }
         refresh_target_display(); write_runtime_settings(); break;
     case HitFpsLimit: app.fps_limit = (value == L"Illimitée" || value == L"Unlimited") ? 0 : _wtoi(value.c_str()); write_runtime_settings(); break;
     case HitFsr:
@@ -3606,6 +3814,18 @@ void navigate_selector(int step) {
 void activate(int id) {
     if (app.modal_visible) {
         if (id == HitModalBackdrop) return;
+        if(id==HitModalTertiary && app.modal_action==ModalAction::TrophyPackOptions) {
+            app.modal_visible=false;app.modal_action=ModalAction::None;
+            install_trophy_sounds();return;
+        }
+        if(id==HitModalTertiary && app.modal_action==ModalAction::TrophySoundOptions) {
+            app.modal_visible=false;app.modal_action=ModalAction::None;
+            open_trophy_sound_source();return;
+        }
+        if(id==HitModalTertiary && app.modal_action==ModalAction::TrophyIconFallback) {
+            app.modal_visible=false;app.modal_action=ModalAction::None;
+            install_trophy_icons(trophy_dialog_style,true);return;
+        }
         if (id == HitModalTertiary && app.modal_action == ModalAction::UpdateResult) {
             if (!app.modal_backup.empty()) ShellExecuteW(app.window, L"open", app.modal_backup.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             return;
@@ -3641,6 +3861,9 @@ void activate(int id) {
         if (id != HitModalPrimary) return;
         const ModalAction action = app.modal_action;
         app.modal_visible = false; app.modal_action = ModalAction::None;
+        if(action==ModalAction::TrophyPackOptions){install_trophy_icons(trophy_dialog_style);return;}
+        if(action==ModalAction::TrophySoundOptions){import_trophy_sound_zip();return;}
+        if(action==ModalAction::TrophyIconFallback){import_trophy_icon_zip();return;}
         if (action == ModalAction::UpdateCheck) {
             app.update_cancel = true; app.update_check_dismissed = true;
             app.update_interactive = false; app.update_notice.reset();
@@ -3699,6 +3922,15 @@ void activate(int id) {
     }
     if (app.popup_hit != HitNone && id != 1997 && id != 1998 && id != 1999 &&
         !(id >= 2000 && id < 2000 + int(app.popup_values.size()))) return;
+    if (id>=kAchievementSwitchHitBase && id<kAchievementSwitchHitBase+So5Achievements::Limit) {
+        toggle_achievement_switch(id-kAchievementSwitchHitBase); return;
+    }
+    if (id>=kAchievementAutoHitBase && id<kAchievementAutoHitBase+So5Achievements::Limit) {
+        reset_achievement_switch(id-kAchievementAutoHitBase); return;
+    }
+    if (id>=kAchievementHitBase && id<kAchievementHitBase+So5Achievements::Limit) {
+        toggle_achievement_selection(id-kAchievementHitBase); return;
+    }
     if (id>=kModHitBase && id<kModHitBase+int(So5TextureMods::MaxPacks)) {
         const auto index=std::size_t(id-kModHitBase);
         if(app.page==Page::Mods && index<app.mods.packs.size()) {
@@ -3780,6 +4012,7 @@ void activate(int id) {
     case HitFastForwardPad: app.fast_forward_pad=!app.fast_forward_pad;save_settings();break;
     case HitGame: app.page = Page::Game; update_game_status(); refresh_saves(); break;
     case HitAchievements:
+        if(app.page!=Page::Achievements) end_achievement_edit();
         app.page=Page::Achievements;
         app.trophy_notice.clear();
         ensure_achievements();
@@ -3787,6 +4020,20 @@ void activate(int id) {
         SetTimer(app.window,7,1000,nullptr);
         break;
     case HitAchievementsRefresh: app.trophy_notice.clear(); refresh_achievements(); break;
+    case HitAchievementsEdit: begin_achievement_edit(); break;
+    case HitAchievementsPsnOrder: set_achievement_sort(false); break;
+    case HitAchievementsGradeOrder: set_achievement_sort(true); break;
+    case HitAchievementsUnlock: change_achievement_selection(So5AchievementManual::Mode::Unlocked); break;
+    case HitAchievementsLock: change_achievement_selection(So5AchievementManual::Mode::Locked); break;
+    case HitAchievementsAuto: change_achievement_selection(So5AchievementManual::Mode::Automatic); break;
+    case HitAchievementsDone: end_achievement_edit(); break;
+    case HitTrophyPrepare: choose_trophy_trp(); break;
+    case HitTrophyModern: choose_trophy_grade_style(So5GradeAssets::Style::Modern); break;
+    case HitTrophyLegacy: choose_trophy_grade_style(So5GradeAssets::Style::Legacy); break;
+    case HitTrophyGeneric: choose_trophy_generic_style(); break;
+    case HitTrophyAssetsFolder: open_trophy_grade_folder(); break;
+    case HitTrophyFallback: open_trophy_fallback(); break;
+    case HitTrophyCancel: trophy_work_cancel=true; break;
     case HitAchievementsFolder: {
         const auto directory=achievement_directory();
         std::error_code error;
@@ -3795,6 +4042,7 @@ void activate(int id) {
         break;
     }
     case HitAchievementsImport: import_achievement_journal();break;
+    case HitAchievementsExport: export_achievement_progress();break;
     case HitVideo:
         refresh_target_display(); app.shader_cache_present=fs::is_directory(cache_directory());
         app.page = Page::Video; break;
@@ -3803,6 +4051,7 @@ void activate(int id) {
         app.runtime_present=fs::is_regular_file(runtime_path()); app.page = Page::Advanced; break;
     case HitLogs: app.page = Page::Logs; break;
     case HitFolder: {
+        if(app.trophy_work_active)break;
         std::wstring path = pick_path(true);
         if (!path.empty()) {
             app.game_path = path;
@@ -3814,6 +4063,7 @@ void activate(int id) {
         break;
     }
     case HitPkg: {
+        if(app.trophy_work_active)break;
         std::wstring path = pick_path(false);
         if (!path.empty()) confirm_pkg_extraction(fs::path(path));
         break;
@@ -3844,8 +4094,12 @@ void activate(int id) {
     }
     case HitOutputAspect: {
         std::vector<std::wstring> choices;
-        for(int aspect=0;aspect<Ps4RtOutput::AspectCount;++aspect)
+        for(int aspect=0;aspect<Ps4RtOutput::AspectCount;++aspect) {
             if(Ps4RtOutput::Filter(available_outputs(),aspect)) choices.push_back(output_aspect_label(aspect));
+            else if(aspect==Ps4RtOutput::Ratio24_9 &&
+                    Ps4RtOutput::Filter(app.target_display.window_modes,aspect))
+                choices.push_back(output_aspect_label(aspect)+loc(L" (fenêtré)",L" (windowed)"));
+        }
         open_selector(HitOutputAspect,choices); break;
     }
     case HitDisplayMode:
@@ -4267,7 +4521,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             return 0;
         }
         RECT client{}; GetClientRect(window, &client);
-        const int required = app.page == Page::Controls ? 1200 : app.page == Page::Game ? 900 :
+        const int required = app.page == Page::Controls ? 1200 : app.page == Page::Game ? 1112 :
                              app.page == Page::Advanced ? 2168 : app.page == Page::Video ? 1000 :
                              app.page == Page::Tweaks ? tweaks_content_height : app.page == Page::Mods ? mods_content_height() : app.page == Page::Cheats ? cheats_content_height() :
                              app.page == Page::Achievements ? achievements_content_height() : 0;
@@ -4288,6 +4542,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         refresh_target_display();
         InvalidateRect(window,nullptr,FALSE); return 0;
     case WM_DISPLAYCHANGE:
+        ++drawing_cache.navigation_epoch;
         app.popup_hit=HitNone; app.popup_values.clear();app.popup_enabled.clear();
         refresh_target_display(true);
         InvalidateRect(window,nullptr,FALSE); return 0;
@@ -4301,7 +4556,14 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     case WM_MOUSELEAVE: hover_at(window,HitNone); return 0;
     case WM_LBUTTONUP: {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        activate(hit_at(point));
+        const int chosen=hit_at(point);
+        const bool nav=!app.modal_visible && app.popup_hit==HitNone &&
+            (chosen==HitHome || chosen==HitGame || chosen==HitAchievements || chosen==HitCheats ||
+             chosen==HitTweaks || chosen==HitMods || chosen==HitVideo || chosen==HitControls ||
+             chosen==HitAdvanced || chosen==HitLogs);
+        if(!nav)++drawing_cache.navigation_epoch;
+        activate(chosen);
+        drawing_cache.show_prepared_navigation=nav && chosen==navigation_id(app.page);
         InvalidateRect(window, nullptr, FALSE);
         return 0;
     }
@@ -4323,6 +4585,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         return HTCLIENT;
     }
     case WM_DROPFILES: {
+        ++drawing_cache.navigation_epoch;
         HDROP drop = reinterpret_cast<HDROP>(wparam);
         if (app.modal_visible || app.busy || app.update_transfer) { DragFinish(drop); return 0; }
         wchar_t path[32768]{};
@@ -4417,6 +4680,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         }
         InvalidateRect(window, nullptr, FALSE); return 0;
     case WM_TIMER:
+        if (wparam==9) { poll_trophy_work(window); return 0; }
         if (wparam==8) {
             if (achievement_warmup.valid() &&
                 achievement_warmup.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) return 0;
@@ -4596,6 +4860,37 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         GdiplusShutdown(app.gdiplus_token);
         return 0;
     }
+    if(arguments && argument_count==3 && std::wstring(arguments[1])==L"--output-aspect-self-test") {
+        const fs::path fixture=fs::absolute(arguments[2]);LocalFree(arguments);
+        if(fs::exists(fixture) || !fs::create_directory(fixture)) return 3;
+        app.root=fixture;app.config=fixture/L"out/launcher.ini";
+        app.launcher_language=L"Français";
+        Ps4RtDisplay::Target mock;
+        mock.id=L"SO5 aspect test";mock.name=L"16:9 desktop fixture";
+        const int standard=Ps4RtOutput::Find(1920,1080), wide=Ps4RtOutput::Find(1600,600);
+        mock.fullscreen_modes=1ull<<standard;
+        mock.window_modes=mock.fullscreen_modes|(1ull<<wide);
+        app.target_display=mock;app.displays={mock};app.selected_display_id=mock.id;
+        app.display_mode=L"borderless";app.resolution=Ps4RtOutput::Labels[standard];
+        activate(HitOutputAspect);
+        const auto choice=std::find(app.popup_values.begin(),app.popup_values.end(),L"24:9 (fenêtré)");
+        if(choice==app.popup_values.end()) return 4;
+        apply_selector(int(choice-app.popup_values.begin()));
+        if(app.display_mode!=L"windowed" || app.output_aspect!=Ps4RtOutput::Ratio24_9 ||
+            Ps4RtOutput::Parse(app.resolution)!=wide ||
+            GetPrivateProfileIntW(L"Launcher",L"OutputAspect",0,app.config.c_str())!=Ps4RtOutput::Ratio24_9) return 5;
+        // Exact fullscreen timing offered: don't silently change the requested display mode.
+        mock.fullscreen_modes|=1ull<<wide;app.target_display=mock;app.displays={mock};
+        app.display_mode=L"fullscreen";app.resolution=Ps4RtOutput::Labels[standard];
+        activate(HitOutputAspect);
+        const auto exact=std::find(app.popup_values.begin(),app.popup_values.end(),L"24:9");
+        if(exact==app.popup_values.end()) return 6;
+        apply_selector(int(exact-app.popup_values.begin()));
+        if(app.display_mode!=L"fullscreen" || app.output_aspect!=Ps4RtOutput::Ratio24_9 ||
+            Ps4RtOutput::Parse(app.resolution)!=wide) return 7;
+        std::ofstream(fixture/L"result.json")<<"{\"windowed_fallback\":true,\"exact_fullscreen_preserved\":true,\"ratio_persisted\":true}\n";
+        return 0;
+    }
     if(arguments && argument_count==3 && std::wstring(arguments[1])==L"--native-resolution-self-test") {
         const fs::path fixture=fs::absolute(arguments[2]);LocalFree(arguments);
         // Never reuse an existing folder or touch owner settings during this test.
@@ -4622,10 +4917,151 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         std::ofstream(fixture/L"result.json")<<"{\"passed\":true,\"languages\":12,\"manual_choices\":48,\"temporal_override_blocked\":48}\n";
         return 0;
     }
-    if(arguments && argument_count==5 && std::wstring(arguments[1])==L"--achievement-click-benchmark") {
-        const fs::path report=arguments[2], assets=arguments[3], icons=arguments[4];
+    if(arguments && argument_count==7 && std::wstring(arguments[1])==L"--achievement-workflow-self-test") {
+        const fs::path fixture=fs::absolute(arguments[2]), trp=arguments[3], grades=arguments[4],
+                       metadata=arguments[5], assets=arguments[6];
         LocalFree(arguments);
-        return achievement_click_benchmark(instance,report,assets,icons);
+        if(fs::exists(fixture) || !fs::create_directory(fixture))return 2;
+        app.root=fixture;app.config=fixture/L"out/launcher.ini";
+        app.game_path=trp.parent_path().parent_path().parent_path().wstring();
+        app.game_verified=true;app.detected_title_id=L"CUSA03219";app.detected_game_version=L"01.00";
+        app.launcher_language=L"Français";app.prepared=true;
+        const auto directory=achievement_directory(), shared=trophy_shared_directory();
+        refresh_achievements();
+        if(achievement_illustration_count!=0 || fs::exists(shared/L"NPWR09715_00") || !app.trophy_has_catalog || achievement_identity_ready || achievement_launch_state().count!=L"41")return 31;
+        unsigned progress=0;
+        if(!So5Achievements::SameGameTrp(trp,achievement_trp()) ||
+           !So5Achievements::PrepareSharedCatalog(directory,trp,app.detected_title_id,
+                [&](unsigned done,unsigned total){progress=done;return total==41;}) || progress!=41)return 3;
+        std::error_code ec;
+        for(const auto& loc:So5Achievements::LocalizedMetadata::Locales) {
+            auto from=So5Achievements::OfficialMetadataPath(metadata,loc.tag);
+            if(!So5Achievements::ValidOfficialCatalog(from))from=So5Achievements::LegacyOfficialMetadataPath(metadata,loc.tag);
+            if(!So5Achievements::ValidOfficialCatalog(from))return 4;
+            fs::copy_file(from,So5Achievements::OfficialMetadataPath(shared,loc.tag),fs::copy_options::overwrite_existing,ec);if(ec)return 4;
+        }
+        for(const auto style:{So5GradeAssets::Style::Modern,So5GradeAssets::Style::Legacy}) {
+            const auto source=So5GradeAssets::InstalledFolder(grades,style,false);
+            if(source.empty())return 5;
+            const auto dest=So5GradeAssets::Folder(shared,style);fs::create_directories(dest,ec);if(ec)return 5;
+            for(const auto* name:So5GradeAssets::Names) {
+                fs::copy_file(source/name,dest/name,ec);if(ec)return 5;
+            }
+        }
+        for(const auto* id:{L"CUSA03219",L"CUSA03246",L"CUSA01722",L"CUSA03567"}) {
+            const auto d=So5Achievements::Directory(fixture/L"out/CUSA03219/user",id);
+            for(const auto& language:So5Languages::MenuLabels()) {
+                const auto path=So5Achievements::ResolveLocalCatalog(d,{},id,std::wstring_view(language));
+                const auto catalog=So5Achievements::ReadCatalog(path);
+                if(!catalog || !(*catalog)[0] || (*catalog)[0]->icon.parent_path()!=shared/L"NPWR09715_00" ||
+                    path.parent_path()!=shared || !So5Achievements::SharedCatalogValid(path))return 6;
+                const auto expected=So5Achievements::TrophyLocale(language);
+                if(path!=So5Achievements::PreferredSharedCatalogPath(shared,expected))return 7;
+            }
+        }
+        GdiplusStartupInput input;
+        if(GdiplusStartup(&app.gdiplus_token,&input,nullptr)!=Ok)return 8;
+        app.background.reset(Image::FromFile((assets/L"launcher/assets/launcher-background.png").c_str()));
+        app.launcher_icon.reset(Image::FromFile((assets/L"launcher/assets/launcher-icon.png").c_str()));
+        app.game_logo.reset(Image::FromFile((assets/L"launcher/assets/star-ocean-logo.png").c_str()));
+        app.trophy_style_selected=true;app.trophy_style=So5GradeAssets::Style::Modern;
+        refresh_achievements();
+        if(!achievement_grade_pack_ready || achievement_illustration_count!=41)return 24;
+        app.page=Page::Game;
+        const CLSID bmp={0x557cf400,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
+        {
+            Bitmap surface(1360,760,PixelFormat32bppPARGB);
+            {Graphics g(&surface);render_launcher(g,1360,760);}
+            const auto find=[&](int id){return std::find_if(app.hits.begin(),app.hits.end(),[&](const auto& h){return h.first==id;});};
+            auto pkg=find(HitPkg),trp_hit=find(HitTrophyPrepare),save=find(HitSaveFolder);
+            if(pkg==app.hits.end() || trp_hit==app.hits.end() || save==app.hits.end() ||
+               !(pkg->second.bottom<trp_hit->second.top && trp_hit->second.bottom<save->second.top))return 9;
+            surface.Save((fixture/L"game-prepare.bmp").c_str(),&bmp,nullptr);
+        }
+        choose_trophy_grade_style(So5GradeAssets::Style::Modern);
+        if(!app.modal_visible || app.modal_action!=ModalAction::TrophyPackOptions || app.trophy_work_active || achievement_sound_pack_ready)return 32;
+        {
+            Bitmap surface(1360,760,PixelFormat32bppPARGB);
+            {Graphics g(&surface);render_launcher(g,1360,760);}
+            const auto find=[&](int id){return std::find_if(app.hits.begin(),app.hits.end(),[&](const auto& h){return h.first==id;});};
+            if(find(HitModalPrimary)==app.hits.end() || find(HitModalTertiary)==app.hits.end() || find(HitModalSecondary)==app.hits.end())return 33;
+            surface.Save((fixture/L"pack-options.bmp").c_str(),&bmp,nullptr);
+        }
+        activate(HitModalSecondary);
+        if(app.modal_visible || app.trophy_work_active || fs::exists(So5GradeAssets::ArchiveFolder(shared)))return 34;
+        app.page=Page::Achievements;
+        begin_achievement_edit();
+        activate(kAchievementHitBase);if(achievement_selected[0])return 10;
+        for(int id=1;id<41;++id)activate(kAchievementHitBase+id);
+        activate(HitAchievementsUnlock);
+        if(std::any_of(achievement_manual.begin(),achievement_manual.end(),[](auto& a){return a.mode!=So5AchievementManual::Mode::Automatic;}))return 11;
+        for(int id=1;id<41;++id)if(achievement_selected[id])activate(kAchievementHitBase+id);
+        activate(kAchievementHitBase+7);activate(HitAchievementsUnlock);
+        if(!app.trophy_unlocks[7][0] || app.trophy_unlocks[0][0] ||
+           fs::exists(directory/So5Achievements::JournalName))return 12;
+        {
+            Bitmap surface(1360,760,PixelFormat32bppPARGB);
+            {Graphics g(&surface);render_launcher(g,1360,760);}
+            surface.Save((fixture/L"achievement-edit.bmp").c_str(),&bmp,nullptr);
+        }
+        activate(kAchievementHitBase+7);activate(HitAchievementsLock);
+        if(app.trophy_unlocks[7][0])return 13;
+        activate(kAchievementHitBase+7);activate(HitAchievementsAuto);
+        if(achievement_manual[7].mode!=So5AchievementManual::Mode::Automatic ||
+           app.trophy_unlocks[0][0] || fs::exists(directory/So5Achievements::JournalName))return 14;
+        if(trophy_file_note_env(-1,L"SO5_ACHIEVEMENTS_FILE")!=TROPHY_FILE_SKIPPED)return 15;
+        activate(kAchievementSwitchHitBase+7);if(!app.trophy_unlocks[7][0])return 16;
+        activate(kAchievementSwitchHitBase+7);if(app.trophy_unlocks[7][0])return 17;
+        char earned[128][21]{};std::memcpy(earned[7],"2026-12-31T14:00:00Z",21);
+        if(trophy_file_merge((directory/So5Achievements::JournalName).c_str(),earned)!=TROPHY_FILE_SAVED)return 18;
+        refresh_achievement_journal();if(!app.trophy_unlocks[7][0])return 19;
+        activate(kAchievementSwitchHitBase+7);if(app.trophy_unlocks[7][0])return 20;
+        if(trophy_file_merge((directory/So5Achievements::JournalName).c_str(),earned)!=TROPHY_FILE_SAVED)return 21;
+        refresh_achievement_journal();if(!app.trophy_unlocks[7][0])return 22;
+        set_achievement_sort(true);if(!achievement_sort_by_grade || achievement_order().front()!=0)return 23;
+        set_achievement_sort(false);
+        end_achievement_edit();
+        using PR=So5AchievementPortable::Result;
+        char remote[128][21]{},empty[128][21]{};
+        std::memcpy(remote[8],"2025-12-01T10:00:00Z",21);
+        const auto backup=fixture/L"portable-backup.json";
+        if(So5AchievementPortable::Export(backup,app.detected_title_id,achievement_english,remote,empty,{}, {})!=PR::Saved)return 25;
+        if(So5AchievementPortable::Import(backup,directory,app.detected_title_id,achievement_english,achievement_manual,achievement_portable,true)!=PR::Saved)return 26;
+        achievement_portable_stamp=achievement_source_time(So5AchievementPortable::ImportedPath(directory));
+        refresh_achievement_journal();
+        if(!app.trophy_unlocks[8][0] || achievement_provenance[8]!=So5AchievementPortable::Provenance::ImportedGame || app.trophy_unlocks[0][0])return 27;
+        const auto state=achievement_launch_state();
+        if(state.portable_file.empty() || trophy_file_read(state.portable_file.c_str(),empty)!=TROPHY_FILE_UNCHANGED || !empty[8][0] || empty[0][0])return 28;
+        if(trophy_file_read((directory/So5Achievements::JournalName).c_str(),empty)!=TROPHY_FILE_UNCHANGED || !empty[7][0] || empty[8][0])return 29;
+        begin_achievement_edit();activate(kAchievementSwitchHitBase+8);end_achievement_edit();
+        if(app.trophy_unlocks[8][0] || !app.trophy_unlocks[7][0])return 30;
+        std::ofstream(fixture/L"result.json")<<"{\"shared_title_locale_cases\":48,\"progress_41\":true,\"game_panel_order\":true,\"manual_bulk_guard\":true,\"platinum_protected\":true,\"manual_does_not_create_genuine_journal\":true,\"hidden_unlock_lock_auto\":true,\"relock_reearn_journal\":true,\"switch_sort\":true,\"portable_import_relock\":true,\"portable_not_genuine\":true,\"no_automatic_trp\":true,\"pack_modal_separate\":true}\n";
+        clear_achievement_icons();drawing_cache.Clear();app.background.reset();app.launcher_icon.reset();app.game_logo.reset();
+        GdiplusShutdown(app.gdiplus_token);return 0;
+    }
+    if(arguments && argument_count==3 && std::wstring(arguments[1])==L"--achievement-grant-workflow-self-test") {
+        const fs::path fixture=fs::absolute(arguments[2]);LocalFree(arguments);
+        if(!fs::is_regular_file(fixture/L"result.json"))return 2;
+        app.root=fixture;app.game_verified=true;app.detected_title_id=L"CUSA03219";app.launcher_language=L"English";
+        refresh_achievements();
+        const auto d=achievement_directory();char granted[128][21]{},pending[128][21]{};
+        if(!achievement_identity_ready || trophy_file_read(achievement_granted_file(d).c_str(),granted)!=TROPHY_FILE_UNCHANGED ||
+           trophy_file_read(achievement_pending_file(d).c_str(),pending)!=TROPHY_FILE_UNCHANGED || !app.trophy_unlocks[0][0])return 3;
+        for(int i=1;i<=40;++i)if(!app.trophy_unlocks[i][0] || (i!=7 && (!granted[i][0] || !pending[i][0])))return 4;
+        if(!granted[0][0] || !pending[0][0] || granted[7][0] || pending[7][0])return 5;
+        const auto saved=achievement_grant_popup;achievement_checked_grant.clear();refresh_achievement_journal();
+        if(achievement_grant_popup!=saved)return 6;
+        char again[128][21]{};if(trophy_file_read(achievement_granted_file(d).c_str(),again)!=TROPHY_FILE_UNCHANGED || std::memcmp(granted,again,sizeof(granted)))return 7;
+        std::ofstream(fixture/L"grant-result.json")<<"{\"all_41_visible\":true,\"idempotent\":true,\"genuine_separate\":true,\"durable_pending\":true}\n";
+        return 0;
+    }
+    if(arguments && argument_count>=5 && argument_count<=7 && std::wstring(arguments[1])==L"--achievement-click-benchmark") {
+        const fs::path report=arguments[2], assets=arguments[3], icons=arguments[4];
+        const fs::path grades=argument_count>=6?fs::path(arguments[5]):fs::path{};
+        const auto style=argument_count==7 && std::wstring_view(arguments[6])==L"legacy"?
+            So5GradeAssets::Style::Legacy:So5GradeAssets::Style::Modern;
+        LocalFree(arguments);
+        return achievement_click_benchmark(instance,report,assets,icons,grades,style);
     }
     if(arguments && argument_count>=3 && argument_count<=5 && std::wstring(arguments[1])==L"--ui-benchmark") {
         if (argument_count >= 4) app.root = arguments[3];
@@ -4726,6 +5162,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         app.update_cleanup = So5Update::PendingCleanup(app.root);
         if (app.update_cleanup) SetTimer(app.window, 4, 1500, nullptr);
     } catch (const std::exception& error) { append_log(L"Update result could not be read · " + from_utf8(error.what(), int(std::strlen(error.what())))); }
+    if(app.game_verified && !app.quick_launch) ensure_achievements();
     if (app.update_on_start && !app.quick_launch) check_for_updates(false);
     if (launch_mode != So5Shortcuts::LaunchMode::Interactive)
         PostMessageW(app.window, WM_AUTOPLAY, 0, 0);

@@ -7,6 +7,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+. (Join-Path $root 'scripts\file-hash.ps1')
 if(-not $Validator){$Validator=Join-Path $root 'out\SO5-Updater.exe'}
 $Validator=(Resolve-Path -LiteralPath $Validator).Path
 $inputPath=(Resolve-Path -LiteralPath $Package).Path
@@ -40,7 +41,7 @@ try {
         if($binary.Name -notmatch '^[a-z0-9_]+\.dll$'){throw 'Invalid AMD provider inventory entry.'}
         $dll=Join-Path $amdFolder $binary.Name
         if(-not (Test-Path -LiteralPath $dll -PathType Leaf) -or
-           (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant() -ne $binary.Value) {
+           (Get-So5FileSha256 $dll) -ne $binary.Value) {
             throw "Packaged AMD provider/runtime does not match the verified source: $($binary.Name)"
         }
     }
