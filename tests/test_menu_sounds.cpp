@@ -6,7 +6,8 @@
 
 int main() {
     using namespace Ps4RtMenuSounds;
-    const int expected[] = {1680, 5040, 4560, 6480}; // 48kHz * duration
+    constexpr int expected[] = {1680, 5040, 4560, 6480, 11520}; // 48kHz * duration
+    static_assert(std::size(expected)==unsigned(Cue::Count));
     for (unsigned i = 0; i < unsigned(Cue::Count); ++i) {
         const auto wave = MakeCue(Cue(i));
         assert(int(wave.size()) == expected[i]);

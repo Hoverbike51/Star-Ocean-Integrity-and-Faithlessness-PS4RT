@@ -70,7 +70,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if(key=="scene_preset") {
         v.scene_preset=std::clamp(i,-1,PresetCount-1);
     } else if(key=="native_render_height") {
-        v.native_render_height=Ps4RtScene::NativeHeight(i);
+        v.native_render_height=Ps4RtScene::NativeHeight(i || value=="0" ? i : 1080);
     } else if (key == "preset") {
         v.preset = std::clamp(i, 0, PresetCount - 1);
     } else if (key == "sharpen") {

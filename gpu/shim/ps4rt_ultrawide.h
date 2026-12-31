@@ -31,8 +31,9 @@ inline bool Matches(std::span<const unsigned char> image,std::string_view serial
            !std::memcmp(image.data()+0x1eef4,Consumer,sizeof Consumer);
 }
 inline bool Wide(int output) {
-    return Ps4RtOutput::Group(output)==Ps4RtOutput::Ratio21_9 ||
-           Ps4RtOutput::Group(output)==Ps4RtOutput::Ratio32_9;
+    const auto aspect=Ps4RtOutput::Group(output);
+    return aspect==Ps4RtOutput::Ratio21_9 || aspect==Ps4RtOutput::Ratio24_9 ||
+           aspect==Ps4RtOutput::Ratio32_9;
 }
 // Projection adjustment is distinct from ultrawide HUD layout. Narrower
 // supported formats use a real camera projection too, never a squeezed 16:9 scene.

@@ -1,0 +1,11 @@
+// English, French, Spanish, Portuguese, Brazilian Portuguese, Italian, German,
+// Russian, Simplified Chinese, Traditional Chinese, Korean, Japanese.
+M("Achievements","Succès","Logros","Conquistas","Conquistas","Obiettivi","Erfolge","Достижения","成就","成就","도전 과제","実績"),
+M("Achievement unlocked","Succès débloqué","Logro desbloqueado","Conquista desbloqueada","Conquista desbloqueada","Obiettivo sbloccato","Erfolg freigeschaltet","Достижение получено","成就已解锁","成就已解鎖","도전 과제 달성","実績を解除"),
+M("Hidden achievement","Succès caché","Logro oculto","Conquista oculta","Conquista oculta","Obiettivo nascosto","Verborgener Erfolg","Скрытое достижение","隐藏成就","隱藏成就","숨겨진 도전 과제","隠し実績"),
+M("Locked","Verrouillé","Bloqueado","Bloqueado","Bloqueado","Bloccato","Gesperrt","Заблокировано","未解锁","未解鎖","잠김","未解除"),
+M("Unlocked","Débloqué","Desbloqueado","Desbloqueado","Desbloqueado","Sbloccato","Freigeschaltet","Разблокировано","已解锁","已解鎖","달성","解除済み"),
+M("Trophy","Trophée","Trofeo","Troféu","Troféu","Trofeo","Trophäe","Трофей","奖杯","獎盃","트로피","トロフィー"),
+M("LOCAL PROGRESS","PROGRESSION LOCALE","PROGRESO LOCAL","PROGRESSO LOCAL","PROGRESSO LOCAL","PROGRESSI LOCALI","LOKALER FORTSCHRITT","ЛОКАЛЬНЫЙ ПРОГРЕСС","本地进度","本機進度","로컬 진행 상황","ローカル進捗"),
+M("Import journal","Importer un journal","Importar registro","Importar registo","Importar registro","Importa registro","Protokoll importieren","Импортировать журнал","导入记录","匯入紀錄","기록 가져오기","記録を読み込む"),
+M("Match output","Identique à la sortie","Igualar salida","Igualar à saída","Igualar à saída","Uguale all'uscita","Wie Ausgabe","Как на выходе","与输出一致","與輸出相同","출력과 일치","出力と同じ"),

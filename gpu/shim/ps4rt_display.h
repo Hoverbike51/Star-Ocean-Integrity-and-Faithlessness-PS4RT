@@ -87,6 +87,7 @@ inline Target Inspect(HMONITOR monitor) {
     const int work_height=result.info.rcWork.bottom-result.info.rcWork.top;
     const auto fitting=Ps4RtOutput::Fitting(std::max(0,work_width-64),std::max(0,work_height-96));
     result.window_modes|=Ps4RtOutput::Filter(fitting,Ps4RtOutput::Ratio21_9) |
+                         Ps4RtOutput::Filter(fitting,Ps4RtOutput::Ratio24_9) |
                          Ps4RtOutput::Filter(fitting,Ps4RtOutput::Ratio32_9);
     return result;
 }

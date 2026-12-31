@@ -32,6 +32,7 @@ applied to a running game.
 - [First launch](#first-launch)
 - [Home](#home)
 - [Game](#game)
+- [Achievements](#achievements)
 - [Cheats](#cheats)
 - [Tweaks](#tweaks)
 - [Video](#video)
@@ -77,6 +78,7 @@ and firmware are not included.
 | --- | --- |
 | Home | Start the game and read the configuration dock. |
 | Game | Prepare game files, choose saves and manage backups/shortcuts. |
+| Achievements | Review local unlocks, progression and hidden entries. |
 | Cheats | Review the native catalogue and allow access to it in game. |
 | Tweaks | Choose leader, camera-follow and HUD-layout settings. |
 | Video | Select GPU, monitor, output and rendering options. |
@@ -218,6 +220,23 @@ Open **Star Ocean 5 Launcher - Performance Compatibility** from the desktop, the
 click **Play**. It lets Windows place game threads without changing priorities or
 save settings. Use the standard launcher for standard behavior.
 
+## Achievements
+
+The **Achievements** tab is immediately after **Game** in 1.2.0 development.
+The launcher records new unlocks per edition in
+`out/CUSA03219/user/achievements/<TITLE_ID>/unlocked.json`. An original Cockpit
+toast and sound accompany new entries when the overlay is ready.
+
+Use **Open folder** to add a plain-text, label-zero **PS4RT-TROPHIES** v1 catalog
+from your local collection. Name it `catalog.tsv` and keep its corresponding
+`NPWRxxxxx_yy/000.png`-style icon files beside it. Use **Refresh** to show names,
+locked and hidden entries, and total progression. With only the journal, the
+launcher shows recorded trophy IDs and the unlocked count.
+
+**Import journal** adds missing entries from a compatible JSON journal for the
+selected edition. It preserves recorded timestamps and stays silent during import.
+Historical unlocks require an existing record.
+
 ## Cheats
 
 > [!TIP]
@@ -313,6 +332,10 @@ Choose the GPU and target monitor before starting a game. Output sizes/aspect fi
 restricted to the selected display's supported catalogue/modes. Fullscreen requires a
 verified display mode; Borderless retains the desktop mode. A selected Windowed size sets
 the initial client dimensions, and manual mouse resizing remains possible.
+
+**24:9** is available when the selected display fits an eligible mode. With
+reconstruction off, **Match output** uses the actual output resolution for the
+scene when the GPU can allocate it. **Low VRAM** keeps its render limit.
 
 ### Display controls
 

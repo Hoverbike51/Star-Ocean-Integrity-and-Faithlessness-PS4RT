@@ -17,14 +17,15 @@
 
 namespace Ps4RtMenuSounds {
 
-enum class Cue : unsigned { Navigate, Confirm, Cancel, Open, Count };
+enum class Cue : unsigned { Navigate, Confirm, Cancel, Open, Trophy, Count };
 constexpr int kSampleRate = 48000;
 
 // Retained as a device-independent synthetic fallback (also used by the unit test).
 inline std::vector<float> MakeCue(Cue cue) {
     const float duration = cue == Cue::Navigate ? 0.035f :
                            cue == Cue::Confirm ? 0.105f :
-                           cue == Cue::Cancel ? 0.095f : 0.135f;
+                           cue == Cue::Cancel ? 0.095f :
+                           cue == Cue::Trophy ? 0.24f : 0.135f;
     const int count = int(float(kSampleRate) * duration);
     std::vector<float> samples(size_t(count), 0.0f);
     constexpr float kTau = 6.2831853071795864769f;
@@ -53,6 +54,10 @@ inline std::vector<float> MakeCue(Cue cue) {
             frequency = 520.0f + 520.0f * progress;
             overtone = 0.30f;
             break;
+        case Cue::Trophy:
+            frequency = 1050.0f - 410.0f * std::exp(-11.0f * progress);
+            overtone = 0.24f * (1.0f - progress);
+            break;
         default:
             return {};
         }
@@ -79,9 +84,9 @@ class Player {
     bool initialized_ = false;
 
     static constexpr const char* kFilenames[] = {
-        "navigate.wav", "confirm.wav", "cancel.wav", "open.wav"
+        "navigate.wav", "confirm.wav", "cancel.wav", "open.wav", nullptr
     };
-    static constexpr unsigned kVoiceCounts[] = {12, 2, 2, 1};
+    static constexpr unsigned kVoiceCounts[] = {12, 2, 2, 1, 1};
 
     static Sample Synth(Cue cue) {
         Sample sample;
@@ -95,7 +100,7 @@ class Player {
     }
 
     static bool LoadSample(const char* directory, Cue cue, Sample& out) {
-        if (!directory || !*directory) return false;
+        if (!directory || !*directory || !kFilenames[unsigned(cue)]) return false;
         const std::string path = std::string(directory) + "/" + kFilenames[unsigned(cue)];
         SDL_AudioSpec spec{};
         Uint8* raw = nullptr;

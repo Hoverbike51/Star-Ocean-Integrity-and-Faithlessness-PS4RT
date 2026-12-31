@@ -67,20 +67,41 @@ static int trophy_file_parse(const char *body,size_t length,char saved[128][21])
     trophy_json_space(&j); return j.at==j.end;
 }
 
-static enum TrophyFileResult trophy_file_note(int32_t id) {
-    if (id<0 || id>127) return TROPHY_FILE_SKIPPED;
-    DWORD length=GetEnvironmentVariableW(L"PS4RT_TROPHY_FILE",NULL,0);
-    if (!length) return TROPHY_FILE_SKIPPED;
-    if (length>32700) return TROPHY_FILE_IO_ERROR;
-    wchar_t *environment=calloc(length,sizeof(wchar_t));
-    if (!environment) return TROPHY_FILE_IO_ERROR;
-    DWORD got=GetEnvironmentVariableW(L"PS4RT_TROPHY_FILE",environment,length);
-    if (!got || got>=length) { free(environment); return TROPHY_FILE_IO_ERROR; }
+static inline enum TrophyFileResult trophy_file_read(const wchar_t *path, char saved[128][21]) {
+    memset(saved,0,128*21);
+    if (!path || !*path) return TROPHY_FILE_SKIPPED;
+    HANDLE input=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,NULL,
+                             OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
+    if (input==INVALID_HANDLE_VALUE) {
+        DWORD error=GetLastError();
+        return (error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND)
+            ? TROPHY_FILE_SKIPPED : TROPHY_FILE_IO_ERROR;
+    }
+    char body[16384];
+    LARGE_INTEGER size;
+    DWORD read=0;
+    int stat_ok=GetFileSizeEx(input,&size);
+    int sized=stat_ok && size.QuadPart>0 && size.QuadPart<=(LONGLONG)sizeof(body);
+    int complete=sized && ReadFile(input,body,(DWORD)size.QuadPart,&read,NULL) && read==size.QuadPart;
+    CloseHandle(input);
+    if (!stat_ok || (sized && !complete)) return TROPHY_FILE_IO_ERROR;
+    if (!complete || !trophy_file_parse(body,read,saved)) {
+        memset(saved,0,128*21);
+        return TROPHY_FILE_INVALID;
+    }
+    return TROPHY_FILE_UNCHANGED;
+}
+
+static inline enum TrophyFileResult trophy_file_merge(const wchar_t *environment, char incoming[128][21]) {
+    if (!environment || !*environment) return TROPHY_FILE_SKIPPED;
+    for (unsigned id=0;id<128;++id)
+        if (incoming[id][0] && (incoming[id][20] || !trophy_timestamp_valid(incoming[id])))
+            return TROPHY_FILE_INVALID;
     DWORD required=GetFullPathNameW(environment,0,NULL,NULL);
-    wchar_t *path=required && required<=32700?calloc(required,sizeof(wchar_t)):NULL;
-    got=path?GetFullPathNameW(environment,required,path,NULL):0; free(environment);
+    wchar_t *path=required && required<=32700?(wchar_t*)calloc(required,sizeof(wchar_t)):NULL;
+    DWORD got=path?GetFullPathNameW(environment,required,path,NULL):0;
     if (!got || got>=required) { free(path); return TROPHY_FILE_IO_ERROR; }
-    wchar_t *sidecar=calloc(required+64,sizeof(wchar_t));
+    wchar_t *sidecar=(wchar_t*)calloc(required+64,sizeof(wchar_t));
     if (!sidecar) { free(path); return TROPHY_FILE_IO_ERROR; }
     swprintf(sidecar,required+64,L"%ls.so5-trophy.lock",path);
     /* Serialize cooperating threads/processes without a gameplay-blocking retry.
@@ -91,43 +112,60 @@ static enum TrophyFileResult trophy_file_note(int32_t id) {
         DWORD error=GetLastError(); free(sidecar); free(path);
         return error==ERROR_SHARING_VIOLATION?TROPHY_FILE_BUSY:TROPHY_FILE_IO_ERROR;
     }
-    enum TrophyFileResult result=TROPHY_FILE_IO_ERROR;
-    char saved[128][21],body[16385]; memset(saved,0,sizeof(saved));
-    HANDLE input=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
-    if (input!=INVALID_HANDLE_VALUE) {
-        LARGE_INTEGER size; DWORD read=0;
-        int sized=GetFileSizeEx(input,&size) && size.QuadPart>0 && size.QuadPart<=16384;
-        int valid=sized && ReadFile(input,body,(DWORD)size.QuadPart,&read,NULL) && read==size.QuadPart;
-        CloseHandle(input);
-        if (!valid) { result=sized?TROPHY_FILE_IO_ERROR:TROPHY_FILE_INVALID; goto done; }
-        if (!trophy_file_parse(body,read,saved)) { result=TROPHY_FILE_INVALID; goto done; }
-    } else if (GetLastError()!=ERROR_FILE_NOT_FOUND) goto done;
-    if (saved[id][0]) { result=TROPHY_FILE_UNCHANGED; goto done; }
-    SYSTEMTIME utc; GetSystemTime(&utc);
-    int formatted=snprintf(saved[id],sizeof(saved[id]),"%04u-%02u-%02uT%02u:%02u:%02uZ",
-        (unsigned)utc.wYear,(unsigned)utc.wMonth,(unsigned)utc.wDay,
-        (unsigned)utc.wHour,(unsigned)utc.wMinute,(unsigned)utc.wSecond);
-    if (formatted!=20) goto done;
-    size_t used=0;
-    memcpy(body,"{\"unlocked\":{",13); used=13;
-    int first=1;
+    char saved[128][21],body[16385];
+    enum TrophyFileResult result=trophy_file_read(path,saved);
+    int changed=0, first=1, complete=0;
+    HANDLE output=INVALID_HANDLE_VALUE;
+    DWORD written=0;
+    size_t used=13;
+    static volatile LONG sequence;
+    if (result>=TROPHY_FILE_BUSY) goto done;
+    for (unsigned id=0;id<128;++id) if (incoming[id][0] && !saved[id][0]) {
+        memcpy(saved[id],incoming[id],sizeof(saved[id]));
+        changed=1;
+    }
+    if (!changed) { result=TROPHY_FILE_UNCHANGED; goto done; }
+    result=TROPHY_FILE_IO_ERROR;
+    memcpy(body,"{\"unlocked\":{",used);
     for (unsigned number=0;number<128;++number) if (saved[number][0]) {
         int n=snprintf(body+used,sizeof(body)-used,"%s\"%03u\":\"%s\"",first?"":",",number,saved[number]);
         if (n<0 || (size_t)n>=sizeof(body)-used) goto done;
         used+=(size_t)n; first=0;
     }
     memcpy(body+used,"}}\n",3); used+=3;
-    static volatile LONG sequence;
     swprintf(sidecar,required+64,L"%ls.so5-%lu-%lu.tmp",path,
              (unsigned long)GetCurrentProcessId(),(unsigned long)InterlockedIncrement(&sequence));
-    HANDLE output=CreateFileW(sidecar,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+    output=CreateFileW(sidecar,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
     if (output==INVALID_HANDLE_VALUE) goto done;
-    DWORD written=0;
-    int complete=WriteFile(output,body,(DWORD)used,&written,NULL) && written==used && FlushFileBuffers(output);
+    complete=WriteFile(output,body,(DWORD)used,&written,NULL) && written==used && FlushFileBuffers(output);
     if (!CloseHandle(output)) complete=0;
     if (complete && MoveFileExW(sidecar,path,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) result=TROPHY_FILE_SAVED;
     else DeleteFileW(sidecar); /* Only our successfully created temporary file. */
 done:
     CloseHandle(lock); free(sidecar); free(path); return result;
+}
+static inline enum TrophyFileResult trophy_file_note_env(int32_t id, const wchar_t *key) {
+    if (id<0 || id>127) return TROPHY_FILE_SKIPPED;
+    DWORD length=GetEnvironmentVariableW(key,NULL,0);
+    if (!length) return TROPHY_FILE_SKIPPED;
+    if (length>32700) return TROPHY_FILE_IO_ERROR;
+    wchar_t *path=(wchar_t*)calloc(length,sizeof(wchar_t));
+    if (!path) return TROPHY_FILE_IO_ERROR;
+    DWORD got=GetEnvironmentVariableW(key,path,length);
+    enum TrophyFileResult result=TROPHY_FILE_IO_ERROR;
+    if (got && got<length) {
+        char incoming[128][21]={{0}};
+        SYSTEMTIME utc;
+        GetSystemTime(&utc);
+        const int formatted=snprintf(incoming[id],sizeof(incoming[id]),"%04u-%02u-%02uT%02u:%02u:%02uZ",
+            (unsigned)utc.wYear,(unsigned)utc.wMonth,(unsigned)utc.wDay,
+            (unsigned)utc.wHour,(unsigned)utc.wMinute,(unsigned)utc.wSecond);
+        if (formatted==20) result=trophy_file_merge(path,incoming);
+    }
+    free(path);
+    return result;
+}
+static inline enum TrophyFileResult trophy_file_note(int32_t id) {
+    return trophy_file_note_env(id,L"PS4RT_TROPHY_FILE");
 }
 #endif

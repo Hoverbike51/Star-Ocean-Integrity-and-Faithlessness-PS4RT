@@ -30,7 +30,8 @@ int main() {
         s.native_render_height=1080;Load();assert(s.native_render_height==height);
         assert(!ResolutionNeedsRestart());
         const auto native=Ps4RtScene::RequestedInput(false,4,height,3840,2160);
-        assert(native.height==uint32_t(height) && native.width==uint32_t(height*16/9));
+        const int expected=height==Ps4RtScene::MatchOutput?2160:height;
+        assert(native.height==uint32_t(expected) && native.width==uint32_t(expected*16/9));
         for(int provider:{UpscalerFsr3,UpscalerFsr4,UpscalerDlss}) {
             s.scene_preset=1;SetSceneUpscaler(provider,false);
             assert(s.native_render_height==height);
@@ -42,6 +43,8 @@ int main() {
     assert(Ps4RtScene::NativeHeight(1800)==1080);
     assert(Ps4RtScene::NativeInput(2160,5120,1440,true)==(Ps4RtScene::Size{7680,2160}));
     assert(Ps4RtScene::NativeInput(720,3440,1440,true)==(Ps4RtScene::Size{1720,720}));
+    assert(Ps4RtScene::NativeInput(Ps4RtScene::MatchOutput,3200,1200,true)==(Ps4RtScene::Size{3200,1200}));
+    assert(Ps4RtScene::NativeInput(Ps4RtScene::MatchOutput,3200,1200,false)==(Ps4RtScene::Size{2132,1200}));
     s.native_render_height=1800;Save();Load();assert(s.native_render_height==1080);
     assert(s.camera_follow==0);
     assert(s.exploration_leader==-1);

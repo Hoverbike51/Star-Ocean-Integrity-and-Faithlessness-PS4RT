@@ -37,7 +37,21 @@ will be added incrementally. See the [Windows build instructions](README.md#buil
   and with FSR 3.1; DLSS and FSR 4 were not verified.
 - Add regression tests for leader selection around battle entry and Private
   Actions. These fixtures do not establish coverage of every gameplay scene.
-- The ultrawide blur and stair-stepped edges reported in issue #3 remain open.
+- Add 24:9 output choices from 1280 × 480 through 3840 × 1440 wherever the
+  selected display mode can accommodate them. Use the verified executable's
+  3D projection path, with the original proportions for prerendered movies.
+- Add **Match output** for native rendering. It removes the final enlargement
+  when the scene can render at output size and keeps the allocation fallback.
+  Low VRAM and reconstruction presets retain their own input policy. The
+  residual stair-stepped edges and the reported DLSS case in #3 remain open.
+- Adapt the Linux temporal-jitter guard for the title screen, scene changes and
+  frames following a skipped resolve. [Linux change](https://github.com/HekamiAeon/Star-Ocean-Integrity-and-Faithlessness-PS4RT/commit/dd372f9)
+- Add local launcher **Achievements**, using the same journal format as Crowbar
+  and a separate per-edition file. Show an in-game Cockpit toast and cue once for
+  each newly recorded unlock. An optional exported catalog supplies names, icons,
+  hidden entries and total progress. Import verified prior unlocks through JSON.
+- Show the branch's development version and short commit in the launcher and
+  game. Update comparisons and Windows version resources retain the numeric form.
 
 ## 1.1.4 — Essentiel dialogs and guarded runtime recovery
 

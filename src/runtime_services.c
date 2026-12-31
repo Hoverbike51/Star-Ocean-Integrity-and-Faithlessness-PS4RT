@@ -508,6 +508,9 @@ static ABI int32_t trophy_register(int32_t ctx,int32_t handle,uint64_t options) 
 static ABI int32_t trophy_unlock(int32_t ctx,int32_t handle,int32_t id,int32_t *platinum) {
     (void)ctx; (void)handle;
     printf("Runtime: trophy %d unlocked\n",id);
+    const enum TrophyFileResult local=trophy_file_note_env(id,L"SO5_ACHIEVEMENTS_FILE");
+    if (local==TROPHY_FILE_SAVED) ps4rtgpu_trophy_unlocked(id);
+    else if (local>=TROPHY_FILE_BUSY) printf("Runtime: local achievement not recorded (status %d)\n",local);
     enum TrophyFileResult recorded=trophy_file_note(id);
     if (recorded>=TROPHY_FILE_BUSY)
         printf("Runtime: trophy journal not updated (%s); guest result unchanged\n",

@@ -13,7 +13,7 @@ inline bool Enabled() {
     return value && value[0] == '1' && value[1] == '\0';
 }
 inline constexpr int NativeHeight(int requested, bool enabled) {
-    return enabled && requested > 1080 ? 1080 : requested;
+    return enabled && (requested == 0 || requested > 1080) ? 1080 : requested;
 }
 struct Thresholds { std::uint64_t trigger, pressure, critical; };
 inline constexpr Thresholds CacheThresholds(std::uint64_t budget, bool enabled) {

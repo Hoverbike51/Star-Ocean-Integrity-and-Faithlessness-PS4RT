@@ -102,6 +102,12 @@ supported menu backgrounds can fill the output independently through a HUD prese
 Other executables use the original `16:9` projection. Internal input dimensions are
 shown separately in **Image**.
 
+The Windows 1.2.0 development build adds **24:9** to the guarded projection
+path. It expands the rendered 3D view and retains movie proportions. A
+24:9 output does not require a separate HUD preset. When reconstruction is off,
+choose **Image → Render resolution → Match output** to avoid enlarging an
+internally smaller scene. Presets continue to control the input in FSR and DLSS.
+
 In tested **21:9** and **32:9** cases, a full-window fade masks the internal 16:9
 fallback for automatic zone changes, the scripted door and in-game save loading.
 It does not change prerendered video or the native transition projection.

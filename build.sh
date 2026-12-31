@@ -83,7 +83,7 @@ MINGW*|MSYS*)
     if [[ ${1:-} == --test ]]; then
         ninja -C out/gpu -j "${PS4RT_BUILD_JOBS:-4}" \
             hud-standalone-test cpu-check-test isa-rewrite-policy-test low-vram-test runtime-time-test hud-live-test hud-projection-test ultrawide-test upscaler-support-test \
-            window-presentation-test native-pkg-test trophy-file-test savedata-backups-test \
+            window-presentation-test native-pkg-test trophy-file-test achievements-catalog-test savedata-backups-test \
             save-backup-guard-test launcher-shortcuts-test launcher-updater-test stream-diagnostics-test display-sample-gpu-test fsr4-rcas-gpu-test \
             dlss-validation-test dlss-device-gate-test transition-snapshot-gpu-test cpu-image-writeback-test \
             color-export-test image-subresource-test gpu-workarounds-test camera-layout-test \

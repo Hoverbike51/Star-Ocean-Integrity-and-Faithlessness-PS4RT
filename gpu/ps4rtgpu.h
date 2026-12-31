@@ -23,6 +23,7 @@ void ps4rtgpu_register_kernel(void);
 uint32_t ps4rtgpu_speed(void);
 int ps4rtgpu_fast_forward_combo(void);
 void ps4rtgpu_leader_input(uint32_t buttons, int captured);
+void ps4rtgpu_trophy_unlocked(int32_t id);
 int ps4rtgpu_init(const Ps4RtGpuConfig *config);
 /* Function for an imported NID ("NID#lib#mod"), or 0 when the GPU library does not provide it. */
 uintptr_t ps4rtgpu_resolve(const char *scoped_nid);

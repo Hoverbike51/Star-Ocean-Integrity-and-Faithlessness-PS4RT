@@ -193,17 +193,23 @@ void CockpitImage() {
     const bool manual=s.upscaler==Ps4RtSettings::UpscalerOff;
     if(manual) {
         const auto output=Ps4RtUltrawide::Content(s.output_res);
-        const auto selected=Ps4RtScene::NativeInput(s.native_render_height,output.width,output.height,Ps4RtUltrawide::Enabled());
+        const auto selected=Ps4RtScene::NativeInput(So5LowVram::NativeHeight(s.native_render_height.load(),So5LowVram::Enabled()),
+                                                   output.width,output.height,Ps4RtUltrawide::Enabled());
         char label[80]{};std::snprintf(label,sizeof(label),"%u × %u",selected.width,selected.height);
         Row(Tr(L"Render resolution",L"Résolution de rendu"));
         if(ImGui::BeginCombo("##native-render",label)) {
             for(int height:Ps4RtScene::NativeHeights) {
-                const auto size=Ps4RtScene::NativeInput(height,output.width,output.height,Ps4RtUltrawide::Enabled());
+                const int applied=So5LowVram::NativeHeight(height,So5LowVram::Enabled());
+                const auto size=Ps4RtScene::NativeInput(applied,output.width,output.height,Ps4RtUltrawide::Enabled());
                 const bool fits=size.width<=u32(s.raster_max_width.load()) && size.height<=u32(s.raster_max_height.load());
-                std::snprintf(label,sizeof(label),"%u × %u",size.width,size.height);
-                ImGui::BeginDisabled(!fits);
+                ImGui::PushID(height);
+                if(height==Ps4RtScene::MatchOutput)
+                    std::snprintf(label,sizeof(label),"%s",Tr(L"Match output",L"Identique à la sortie"));
+                else std::snprintf(label,sizeof(label),"%u × %u",size.width,size.height);
+                ImGui::BeginDisabled(!fits || (height==Ps4RtScene::MatchOutput && So5LowVram::Enabled()));
                 if(ImGui::Selectable(label,s.native_render_height==height) && fits){s.native_render_height=height;dirty=true;}
                 ImGui::EndDisabled();
+                ImGui::PopID();
             }
             ImGui::EndCombo();
         }
@@ -239,7 +245,9 @@ void CockpitImage() {
     std::snprintf(dimensions,sizeof(dimensions),"%d × %d",s.active_render_width.load(),s.active_render_height.load());
     InfoRow(Tr(L"Applied render resolution",L"Résolution de rendu appliquée"),dimensions);
     const auto content=Ps4RtUltrawide::Content(s.output_res);
-    const auto wanted=Ps4RtScene::RequestedInput(!manual,pending_scene_preset,s.native_render_height,content.width,content.height,Ps4RtUltrawide::Enabled());
+    const auto wanted=Ps4RtScene::RequestedInput(!manual,pending_scene_preset,
+        So5LowVram::NativeHeight(s.native_render_height.load(),So5LowVram::Enabled()),
+        content.width,content.height,Ps4RtUltrawide::Enabled());
     std::snprintf(dimensions,sizeof(dimensions),"%u × %u",wanted.width,wanted.height);
     if(wanted.width!=unsigned(s.active_render_width.load())||wanted.height!=unsigned(s.active_render_height.load()))
         InfoRow(Tr(L"Requested input resolution",L"Résolution de rendu demandée"),dimensions);
@@ -630,7 +638,7 @@ void CockpitMenu() {
     ImGui::BeginGroup();
     ImGui::TextColored(ImVec4(.3f,.85f,1,1),"%s",Tr(L"IN-GAME SETTINGS",L"RÉGLAGES EN JEU"));
     ImGui::TextWrapped("%s",Tr(L"Your game, your settings.",L"Votre partie, vos réglages."));
-    ImGui::TextDisabled("Windows · %s",PS4RT_VERSION_STRING);
+    ImGui::TextDisabled("Windows · %s",PS4RT_DISPLAY_VERSION_STRING);
     ImGui::EndGroup();
     ImGui::SameLine();
     ImGui::SetCursorPosX(ImGui::GetWindowWidth()-ImGui::GetStyle().WindowPadding.x-ImGui::GetFrameHeight());

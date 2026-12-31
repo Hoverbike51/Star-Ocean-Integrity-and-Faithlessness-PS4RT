@@ -22,6 +22,8 @@
 #include "cheat_catalog.h"
 #include "native_tweaks.h"
 #include "../gpu/shim/so5_texture_mods.h"
+#include "../gpu/shim/so5_achievements.h"
+#include "../src/runtime_trophy_file.h"
 #include "../tools/hud/hud_preset_library.h"
 #include "dlss_probe.h"
 #include "localization.h"
@@ -46,6 +48,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <future>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -99,12 +102,13 @@ constexpr int kCloseButton = 501;
 constexpr int kBindingHitBase = 3000;
 constexpr int kModHitBase = 9000;
 
-enum class Page { Home, Game, Cheats, Video, Controls, Advanced, Logs, Tweaks, Mods };
+enum class Page { Home, Game, Cheats, Video, Controls, Advanced, Logs, Tweaks, Mods, Achievements, Count };
 enum class GameIdentity { None, Tested, Untested, Rejected };
 enum class Indicator { Red, Orange, Green };
 enum Hit {
     HitNone, HitClose, HitMinimize,
     HitTweaks, HitMods, HitModsFolder, HitModsRefresh, HitLeaderEnabled, HitCameraFollow, HitHudPreset, HitHudRefresh, HitHudOpenPresets,
+    HitAchievements, HitAchievementsFolder, HitAchievementsRefresh, HitAchievementsImport,
     HitHome, HitGame, HitCheats, HitCheatsToggle, HitFastForward, HitFastForwardPad, HitVideo, HitControls, HitAdvanced, HitLogs,
     HitFolder, HitPkg, HitPrepare, HitPlay, HitStop,
     HitSaveFolder, HitDefaultSaveFolder, HitOpenSaves, HitBackupToggle,
@@ -281,7 +285,15 @@ struct AppState {
     std::vector<So5Cheats::Entry> cheat_entries;
     std::thread cheat_thread; std::mutex cheat_mutex; std::unique_ptr<CheatInspection> cheat_result;
     unsigned cheat_generation=0; bool cheat_loading=false,cheat_refresh_pending=false;
-    std::array<int, 9> scroll{};
+    std::array<int, static_cast<int>(Page::Count)> scroll{};
+    So5Achievements::Catalog trophy_catalog;
+    bool trophy_has_catalog=false;
+    char trophy_unlocks[So5Achievements::Limit][21]{};
+    TrophyFileResult trophy_read_status=TROPHY_FILE_SKIPPED;
+    std::map<int,std::unique_ptr<Bitmap>> trophy_icons;
+    fs::path trophy_directory;
+    int trophy_icon_pixels{};
+    std::wstring trophy_notice;
     So5TextureMods::Snapshot mods;
     std::wstring mods_notice;
     So5Tweaks::Settings tweaks;
@@ -312,13 +324,62 @@ bool selected_gpu_supports_fsr4();
 bool selected_gpu_supports_fsr_sdk24();
 bool selected_gpu_supports_dlss();
 
+// Top-down 32-bit backing surface shared by GDI+ drawing and Win32 painting.
+struct PaintSurface {
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP dib{};
+    HGDIOBJ previous{};
+    std::unique_ptr<Bitmap> bitmap;
+    PaintSurface(int width, int height) {
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(info.bmiHeader);
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void* pixels = nullptr;
+        if (dc) dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        if (dib && pixels) {
+            previous = SelectObject(dc, dib);
+            if (previous && previous != HGDI_ERROR)
+                bitmap = std::make_unique<Bitmap>(width, height, width*4, PixelFormat32bppPARGB,
+                                                  static_cast<BYTE*>(pixels));
+        }
+        if (!bitmap || bitmap->GetLastStatus() != Ok) {
+            if (previous && previous != HGDI_ERROR) SelectObject(dc, previous);
+            previous = nullptr;
+            bitmap = std::make_unique<Bitmap>(width, height, PixelFormat32bppPARGB);
+        }
+    }
+    ~PaintSurface() {
+        bitmap.reset();
+        if (previous) SelectObject(dc, previous);
+        if (dib) DeleteObject(dib);
+        if (dc) DeleteDC(dc);
+    }
+    bool Fits(int width, int height) const {
+        return bitmap->GetWidth()==UINT(width) && bitmap->GetHeight()==UINT(height);
+    }
+};
+
 // GDI+ objects must be released before GdiplusShutdown, on the UI thread.
 struct DrawingCache {
     std::map<std::tuple<std::wstring, int, int>, std::unique_ptr<Font>> fonts;
     struct Artwork { Image* source; int width, height; bool cover; std::unique_ptr<Bitmap> bitmap; };
     std::vector<Artwork> artwork;
-    std::unique_ptr<Bitmap> canvas;
-    void Clear() { canvas.reset(); artwork.clear(); fonts.clear(); }
+    std::array<std::unique_ptr<PaintSurface>,2> backdrops;
+    std::unique_ptr<PaintSurface> canvas;
+    struct AchievementFrame {
+        std::unique_ptr<PaintSurface> surface;
+        std::vector<std::pair<int,RECT>> hits;
+        std::wstring language;
+        unsigned catalog{}, journal{};
+        int scroll{}, content_bottom{};
+    } achievements;
+    bool canvas_dirty=false;
+    bool show_prepared_achievements=false;
+    void Clear() { canvas.reset(); achievements={}; backdrops={}; artwork.clear(); fonts.clear(); }
 } drawing_cache;
 
 constexpr std::array<const wchar_t*, 25> kBindingIniNames = {{
@@ -858,7 +919,9 @@ void save_settings() {
 
 void load_settings() {
     app.scene_preset=std::clamp(_wtoi(ini_value(L"Launcher",L"ScenePreset",L"-1").c_str()),-1,4);
-    app.native_render_height=Ps4RtScene::NativeHeight(_wtoi(ini_value(L"Launcher",L"NativeRenderHeight",L"1080").c_str()));
+    const auto native_height=ini_value(L"Launcher",L"NativeRenderHeight",L"1080");
+    const int native_value=_wtoi(native_height.c_str());
+    app.native_render_height=Ps4RtScene::NativeHeight(native_value || native_height==L"0" ? native_value : 1080);
     app.cheats_enabled=ini_bool(L"CheatsEnabled",false);app.fast_forward=ini_bool(L"FastForward",true);app.fast_forward_pad=ini_bool(L"FastForwardPad",false);
     app.force_fsr3_gpu=ini_value(L"Launcher",L"ForceFsr3Adapter",L"");
     app.game_path = ini_value(L"Launcher", L"GamePath", L"");
@@ -1042,7 +1105,7 @@ void show_game_identity_notice() {
     }
 }
 
-std::wstring pick_path(bool folder, const wchar_t* custom_title = nullptr) {
+std::wstring pick_path(bool folder, const wchar_t* custom_title = nullptr, bool trophy_journal=false) {
     IFileOpenDialog* dialog = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&dialog)))) return {};
@@ -1052,7 +1115,9 @@ std::wstring pick_path(bool folder, const wchar_t* custom_title = nullptr) {
     dialog->SetTitle(custom_title ? custom_title :
         (folder ? loc(L"Choisir le dossier du jeu PS4",L"Choose the PS4 game directory") : loc(L"Choisir un fichier PKG",L"Choose a PKG file")));
     COMDLG_FILTERSPEC filter[] = {{L"Paquets PlayStation 4 (*.pkg)", L"*.pkg"}, {L"Tous les fichiers", L"*.*"}};
-    if (!folder) dialog->SetFileTypes(2,filter);
+    COMDLG_FILTERSPEC journal_filter[] = {{L"JSON (*.json)",L"*.json"}};
+    if (!folder && trophy_journal) dialog->SetFileTypes(1,journal_filter);
+    else if (!folder) dialog->SetFileTypes(2,filter);
     std::wstring result;
     if (SUCCEEDED(dialog->Show(app.window))) {
         IShellItem* item = nullptr;
@@ -1813,6 +1878,17 @@ void run_game(bool prepare_only) {
         set_env(L"PS4RT_OUTPUT_RES", resolution);
         set_env(L"PS4RT_DISPLAY_DEVICE", display_device);
         set_env(L"PS4RT_OUTPUT_ASPECT", aspect);
+        const auto trophy_dir=So5Achievements::Directory(user,title_id);
+        std::error_code trophy_error;
+        if(!trophy_dir.empty()) fs::create_directories(trophy_dir,trophy_error);
+        if(!trophy_dir.empty() && !trophy_error) {
+            set_env(So5Achievements::JournalEnvironment,(trophy_dir/So5Achievements::JournalName).wstring());
+            set_env(So5Achievements::CatalogEnvironment,(trophy_dir/So5Achievements::CatalogName).wstring());
+        } else {
+            set_env(So5Achievements::JournalEnvironment,L"");
+            set_env(So5Achievements::CatalogEnvironment,L"");
+            append_log(L"Achievements: local journal unavailable for this launch.");
+        }
         set_env(L"PS4RT_GPU_USER_DIR", (user / "gpu").wstring());
         set_env(L"PS4RT_GPU_ID", std::to_wstring(gpu_index));
         set_env(L"SO5_FSR3_FORCE_GPU",fsr3_force);
@@ -1934,8 +2010,8 @@ void rounded(Graphics& g, const RectF& r, REAL radius, const Brush& brush) {
     g.FillPath(&brush, &path);
 }
 
-Font* cached_font(const std::wstring& value, REAL size, INT style) {
-    const auto key = std::tuple{std::wstring(font_for(value)), int(std::max<REAL>(size,14)*118), style};
+Font* cached_font(const std::wstring& value, REAL size, INT style, REAL minimum_size=14) {
+    const auto key = std::tuple{std::wstring(font_for(value)), int(std::max(size,minimum_size)*118), style};
     auto& font = drawing_cache.fonts[key];
     if (!font) font = std::make_unique<Font>(std::get<0>(key).c_str(), std::get<1>(key)/100.0f, style, UnitPixel);
     return font.get();
@@ -2023,6 +2099,28 @@ void card(Graphics& g, REAL x, REAL y, REAL width, REAL height, BYTE alpha = 220
     rounded(g, RectF(x, y, width, height), 15, brush);
 }
 
+std::unique_ptr<Bitmap> rasterize_artwork(Image* image,int width,int height,bool cover) {
+    auto bitmap = std::make_unique<Bitmap>(width,height,PixelFormat32bppPARGB);
+    {
+        Graphics scaled(bitmap.get());
+        scaled.Clear(Color(0,0,0,0));
+        scaled.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        scaled.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+        const REAL scale = cover ? std::max(REAL(width)/image->GetWidth(),REAL(height)/image->GetHeight())
+                                 : std::min(REAL(width)/image->GetWidth(),REAL(height)/image->GetHeight());
+        const REAL dw = image->GetWidth()*scale, dh = image->GetHeight()*scale;
+        if (scaled.DrawImage(image,(width-dw)/2,(height-dh)/2,dw,dh)!=Ok) return {};
+    }
+    return bitmap;
+}
+
+void draw_rasterized_artwork(Graphics& g, Bitmap* bitmap, REAL x, REAL y, int width, int height) {
+    PointF origin(x,y);g.TransformPoints(CoordinateSpaceDevice,CoordinateSpaceWorld,&origin,1);
+    const auto state=g.Save();g.ResetTransform();
+    g.DrawImage(bitmap,Rect(int(std::round(origin.X)),int(std::round(origin.Y)),width,height),0,0,width,height,UnitPixel);
+    g.Restore(state);
+}
+
 void cached_artwork(Graphics& g, Image* image, REAL x, REAL y, REAL width, REAL height, bool cover) {
     if(!g.IsVisible(RectF(x,y,width,height))) return;
     if (!image || image->GetLastStatus() != Ok) return;
@@ -2034,22 +2132,14 @@ void cached_artwork(Graphics& g, Image* image, REAL x, REAL y, REAL width, REAL 
     if (found == entries.end()) {
         // Reuse only the latest rasterization of each source, bounding memory during resizing.
         std::erase_if(entries, [&](const auto& e) { return e.source == image; });
-        DrawingCache::Artwork entry{image,w,h,cover,std::make_unique<Bitmap>(w,h,PixelFormat32bppPARGB)};
-        Graphics scaled(entry.bitmap.get()); scaled.Clear(Color(0,0,0,0));
-        scaled.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-        scaled.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-        const REAL scale = cover ? std::max(REAL(w)/image->GetWidth(),REAL(h)/image->GetHeight())
-                                 : std::min(REAL(w)/image->GetWidth(),REAL(h)/image->GetHeight());
-        const REAL dw = image->GetWidth()*scale, dh = image->GetHeight()*scale;
-        scaled.DrawImage(image,(w-dw)/2,(h-dh)/2,dw,dh);
-        entries.push_back(std::move(entry)); found = std::prev(entries.end());
+        auto bitmap=rasterize_artwork(image,w,h,cover);
+        if (!bitmap) return;
+        entries.push_back({image,w,h,cover,std::move(bitmap)});
+        found = std::prev(entries.end());
     }
     // Cache at physical size and blit 1:1. Fractional UI scaling otherwise
     // resamples the complete wallpaper/logo again on every mouse repaint.
-    PointF origin(x,y);g.TransformPoints(CoordinateSpaceDevice,CoordinateSpaceWorld,&origin,1);
-    const auto state=g.Save();g.ResetTransform();
-    g.DrawImage(found->bitmap.get(),Rect(int(std::round(origin.X)),int(std::round(origin.Y)),w,h),0,0,w,h,UnitPixel);
-    g.Restore(state);
+    draw_rasterized_artwork(g,found->bitmap.get(),x,y,w,h);
 }
 
 void image_fit(Graphics& g, Image* image, REAL x, REAL y, REAL width, REAL height) {
@@ -2150,7 +2240,7 @@ void toggle_row(Graphics& g, int id, const std::wstring& label, bool value, REAL
     if(enabled) hit(id,x,y,width,50);
 }
 
-void draw_header(Graphics& g, REAL width) {
+void draw_header_backdrop(Graphics& g, REAL width) {
     SolidBrush header(Color(242, 2, 12, 22));
     g.FillRectangle(&header, 0.0f, 0.0f, width, REAL(kHeaderHeight));
     SolidBrush line(Color(80, 82, 207, 244));
@@ -2158,10 +2248,14 @@ void draw_header(Graphics& g, REAL width) {
     image_cover(g, app.launcher_icon.get(), 20, 39, 48, 48);
     text(g, L"STAR OCEAN 5", 80, 38, 155, 28, 15, Color(255, 244, 249, 252), FontStyleBold);
     text(g, L"WINDOWS", 80, 66, 150, 20, 11, Color(255, 82, 207, 244), FontStyleBold);
+}
 
+void draw_header(Graphics& g, REAL width) {
+    SolidBrush line(Color(80, 82, 207, 244));
     const UiWords w = words();
     struct Nav { Page page; int id; const wchar_t* label; } nav[] = {
         {Page::Home, HitHome, w.home}, {Page::Game, HitGame, w.game},
+        {Page::Achievements, HitAchievements, ps4rt_localize(app.launcher_language,L"Achievements")},
         {Page::Cheats,HitCheats,loc(L"Triches",L"Cheats")},
         {Page::Tweaks,HitTweaks,ps4rt_localize(app.launcher_language,L"Tweaks")},
         {Page::Mods, HitMods, L"Mods"},
@@ -2177,28 +2271,40 @@ void draw_header(Graphics& g, REAL width) {
             SolidBrush selected_brush(selected ? Color(150, 25, 69, 91) : Color(75, 25, 69, 91));
             rounded(g, RectF(x + 3, 42, tab_width - 6, 46), 9, selected_brush);
         }
-        // Long translated tab names can use two lines on laptop-sized windows.
+        // Wrap multiword labels, but keep a single word on one line.
         SolidBrush nav_text(selected ? Color(255,244,249,252) : Color(255,142,165,179));
         StringFormat nav_format; nav_format.SetAlignment(StringAlignmentCenter);
         nav_format.SetLineAlignment(StringAlignmentCenter);
-        nav_format.SetTrimming(StringTrimmingEllipsisWord);
-        if(g.IsVisible(RectF(x+5,40,tab_width-10,52)))g.DrawString(nav[i].label,-1,cached_font(nav[i].label,13,selected?FontStyleBold:FontStyleRegular),
+        const bool one_word=std::wcspbrk(nav[i].label,L" \t\r\n")==nullptr;
+        if(one_word)nav_format.SetFormatFlags(nav_format.GetFormatFlags()|StringFormatFlagsNoWrap);
+        nav_format.SetTrimming(one_word?StringTrimmingEllipsisCharacter:StringTrimmingEllipsisWord);
+        const bool compact_label=one_word && tab_width<118 && std::wcslen(nav[i].label)>=9;
+        const REAL label_size=compact_label?(tab_width<95?10.5f:12.5f):14.f;
+        if(g.IsVisible(RectF(x+5,40,tab_width-10,52)))g.DrawString(nav[i].label,-1,
+                     cached_font(nav[i].label,label_size,selected?FontStyleBold:FontStyleRegular,compact_label?10.f:14.f),
                      RectF(x+5,40,tab_width-10,52),&nav_format,&nav_text);
         if (selected) g.FillRectangle(&line, RectF(x + 16, 100, tab_width - 32, 3));
         hit(nav[i].id, x + 2, 39, tab_width - 4, 52);
     }
 }
 
-void draw_home(Graphics& g, REAL width, REAL height) {
+REAL home_logo_height(REAL height) {
+    return std::min<REAL>(310,(height-250)*.67f);
+}
+
+void draw_home_logo(Graphics& g, REAL width, REAL height) {
     const REAL logo_width = std::min<REAL>(600, width * .50f);
-    const REAL logo_height = std::min<REAL>(310,(height-250)*.67f);
+    const REAL logo_height = home_logo_height(height);
     image_fit(g, app.game_logo.get(), (width - logo_width) / 2, 108, logo_width, logo_height);
+}
+
+void draw_home(Graphics& g, REAL width, REAL height) {
     const bool valid = !app.pkg_selected && app.game_verified;
     const UiWords w = words();
     const std::wstring play_label = app.busy ? L"■   STOP" : valid ? std::wstring(L"▶   ") + w.play : w.select_game;
     const REAL button_width = std::min<REAL>(390, width * .34f);
     button(g, app.busy ? HitStop : HitPlay, play_label, (width - button_width) / 2,
-           std::max<REAL>(108+logo_height+20, height-255), button_width, 78, true);
+           std::max<REAL>(108+home_logo_height(height)+20, height-255), button_width, 78, true);
 
     const REAL dock_x = 28, dock_y = height - 105, dock_width = width - 56, item_width = dock_width / 5.0f;
     card(g, dock_x, dock_y, dock_width, 78, 238);
@@ -2376,6 +2482,8 @@ void save_tweak(const char* key,int value) {
 fs::path mods_root() { return app.root/L"Mods"; }
 void refresh_mods() { app.mods=So5TextureMods::Scan(mods_root(),language_code()); }
 int mods_content_height() { return 240+int(app.mods.packs.size())*82; }
+#include "cockpit_achievements.inc"
+
 void draw_mods(Graphics& g,REAL x,REAL y,REAL width,REAL) {
     page_title(g,loc(L"Contenu personnalisé",L"Custom content"),L"Mods",x,y,width);
     paragraph(g,loc(L"Un dossier par pack dans Mods. Dépose les fichiers .aif.png dans son sous-dossier Textures.",
@@ -2801,39 +2909,64 @@ void draw_logs(Graphics& g, REAL x, REAL y, REAL width, REAL height) {
 REAL launcher_scale(int width,int height) {
     return std::clamp(REAL(std::floor(std::min(width/1360.0,height/760.0)*20)/20),1.0f,1.5f);
 }
-void render_launcher(Graphics& g, int width, int height) {
+PaintSurface* launcher_backdrop(int width, int height, bool home) {
+    auto& backdrop = drawing_cache.backdrops[home ? 0 : 1];
+    if (!backdrop || !backdrop->Fits(width,height)) {
+        auto surface = std::make_unique<PaintSurface>(width,height);
+        if (surface->bitmap->GetLastStatus()!=Ok) return nullptr;
+        {
+            Graphics g(surface->bitmap.get());
+            g.Clear(Color(255,1,8,17));
+            g.ScaleTransform(app.ui_scale,app.ui_scale);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+            const REAL w=int(width/app.ui_scale), h=int(height/app.ui_scale);
+            image_cover(g,app.background.get(),0,0,w,h);
+            LinearGradientBrush shade(RectF(0,0,w,h),Color(80,1,8,17),Color(178,2,10,20),LinearGradientModeVertical);
+            g.FillRectangle(&shade,0.f,0.f,w,h);
+            if (!home) {
+                SolidBrush content_shade(Color(150,1,10,20));
+                g.FillRectangle(&content_shade,0.f,REAL(kHeaderHeight),w,h-kHeaderHeight);
+            }
+            draw_header_backdrop(g,w);
+            if (home) draw_home_logo(g,w,h);
+        }
+        backdrop=std::move(surface);
+    }
+    return backdrop.get();
+}
+
+void render_launcher(Graphics& g, int width, int height, bool backdrop_copied=false, bool preparing=false) {
     const auto layout_state=g.Save();
     // Worker threads may publish a modal; selector storage belongs to the UI thread.
     if (app.modal_visible && app.popup_hit != HitNone) {
         app.popup_hit = HitNone; app.popup_values.clear(); app.popup_enabled.clear();
     }
-    // Initialize physical edge pixels too. Antialiasing the scaled base rectangle
-    // left translucent edge pixels accumulating across retained-canvas redraws.
-    g.SetSmoothingMode(SmoothingModeNone);
-    g.SetCompositingMode(CompositingModeSourceCopy);
-    SolidBrush base(Color(255,1,8,17)); g.FillRectangle(&base,0,0,width,height);
-    g.SetCompositingMode(CompositingModeSourceOver);
     app.ui_scale=launcher_scale(width,height);
+    if (!backdrop_copied) {
+        const auto* backdrop=launcher_backdrop(width,height,app.page==Page::Home);
+        g.SetCompositingMode(CompositingModeSourceCopy);
+        if (backdrop) g.DrawImage(backdrop->bitmap.get(),Rect(0,0,width,height),0,0,width,height,UnitPixel);
+        else {
+            SolidBrush base(Color(255,1,8,17));
+            g.FillRectangle(&base,0,0,width,height);
+        }
+        g.SetCompositingMode(CompositingModeSourceOver);
+    }
     g.ScaleTransform(app.ui_scale,app.ui_scale);
     width=int(width/app.ui_scale);height=int(height/app.ui_scale);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
-    image_cover(g, app.background.get(), 0, 0, static_cast<REAL>(width), static_cast<REAL>(height));
-    LinearGradientBrush shade(RectF(0, 0, static_cast<REAL>(width), static_cast<REAL>(height)),
-                              Color(80, 1, 8, 17), Color(178, 2, 10, 20), LinearGradientModeVertical);
-    g.FillRectangle(&shade, 0, 0, width, height);
-    if (app.page != Page::Home) {
-        SolidBrush content_shade(Color(150, 1, 10, 20));
-        g.FillRectangle(&content_shade, 0, kHeaderHeight, width, height - kHeaderHeight);
-    }
     app.hits.clear();
     draw_header(g, static_cast<REAL>(width));
     const REAL x = 42, y = kHeaderHeight + 26, content_width = width - 84, content_height = height - y - 34;
     const int page_index = static_cast<int>(app.page);
     const int required = app.page == Page::Controls ? 1200 : app.page == Page::Game ? 900 :
                          app.page == Page::Advanced ? 2168 : app.page == Page::Video ? 1000 :
-                         app.page == Page::Tweaks ? tweaks_content_height : app.page == Page::Mods ? mods_content_height() : app.page == Page::Cheats ? cheats_content_height() : 0;
+                         app.page == Page::Tweaks ? tweaks_content_height : app.page == Page::Mods ? mods_content_height() : app.page == Page::Cheats ? cheats_content_height() :
+                         app.page == Page::Achievements ? achievements_content_height() : 0;
     app.scroll[page_index]=std::clamp(app.scroll[page_index],0,std::max(0,required-(height-kHeaderHeight-28)));
     const int scroll = app.page == Page::Home ? 0 : app.scroll[page_index];
     const REAL page_y = y - static_cast<REAL>(scroll);
@@ -2844,6 +2977,7 @@ void render_launcher(Graphics& g, int width, int height) {
     switch (app.page) {
     case Page::Home: draw_home(g, static_cast<REAL>(width), static_cast<REAL>(height)); break;
     case Page::Game: draw_game(g, x, page_y, content_width, content_height + scroll); break;
+    case Page::Achievements: draw_achievements(g,x,page_y,content_width); break;
     case Page::Cheats: draw_cheats(g,x,page_y,content_width,content_height+scroll);break;
     case Page::Tweaks: draw_tweaks(g,x,page_y,content_width,content_height+scroll);break;
     case Page::Mods: draw_mods(g,x,page_y,content_width,content_height+scroll);break;
@@ -2851,8 +2985,9 @@ void render_launcher(Graphics& g, int width, int height) {
     case Page::Controls: draw_controls(g, x, page_y, content_width, content_height + scroll); break;
     case Page::Advanced: draw_advanced(g, x, page_y, content_width, content_height + scroll); break;
     case Page::Logs: draw_logs(g, x, page_y, content_width, content_height + scroll); break;
+    case Page::Count: break;
     }
-    app.log_console.Show(app.page==Page::Logs && !app.modal_visible && app.popup_hit==HitNone);
+    if (!preparing) app.log_console.Show(app.page==Page::Logs && !app.modal_visible && app.popup_hit==HitNone);
     app.clipping_content_hits = false;
     g.Restore(content_state);
     const int viewport = height - kHeaderHeight - 28;
@@ -2865,9 +3000,43 @@ void render_launcher(Graphics& g, int width, int height) {
     }
     draw_selector(g, static_cast<REAL>(width), static_cast<REAL>(height));
     draw_modal(g, static_cast<REAL>(width), static_cast<REAL>(height));
-    text(g, std::wstring(loc(L"Version",L"Version")) + L" " + kVersion, width - 170, height - 25, 150, 18, 9,
+    text(g, std::wstring(loc(L"Version",L"Version")) + L" " + PS4RT_DISPLAY_VERSION_WSTRING, width - 240, height - 25, 220, 18, 9,
          Color(255, 101, 127, 142), FontStyleRegular, StringAlignmentFar);
     g.Restore(layout_state);
+}
+
+bool achievement_frame_matches(int width,int height) {
+    const auto& frame=drawing_cache.achievements;
+    return frame.surface && frame.surface->Fits(width,height) &&
+           frame.catalog==achievement_catalog_generation && frame.journal==achievement_journal_revision &&
+           frame.language==app.launcher_language && frame.scroll==app.scroll[int(Page::Achievements)];
+}
+
+void prepare_achievement_frame(int width,int height) {
+    if (!app.trophy_has_catalog || app.modal_visible || app.popup_hit!=HitNone ||
+        achievement_frame_matches(width,height)) return;
+    DrawingCache::AchievementFrame frame;
+    frame.surface=std::make_unique<PaintSurface>(width,height);
+    if (!frame.surface->previous) return;
+    frame.language=app.launcher_language;
+    frame.catalog=achievement_catalog_generation;
+    frame.journal=achievement_journal_revision;
+    const auto page=std::exchange(app.page,Page::Achievements);
+    const auto hover=std::exchange(app.hover,int(HitNone));
+    const auto notice=std::exchange(app.trophy_notice,std::wstring{});
+    const int content_bottom=app.content_bottom;
+    app.hits.swap(frame.hits);
+    {
+        Graphics g(frame.surface->bitmap.get());
+        render_launcher(g,width,height,false,true);
+    }
+    app.hits.swap(frame.hits);
+    frame.scroll=app.scroll[int(Page::Achievements)];
+    frame.content_bottom=std::exchange(app.content_bottom,content_bottom);
+    app.trophy_notice=notice;
+    app.hover=hover;
+    app.page=page;
+    drawing_cache.achievements=std::move(frame);
 }
 
 void paint(HWND window) {
@@ -2879,26 +3048,93 @@ void paint(HWND window) {
     const int region_type=GetUpdateRgn(window,dirty,FALSE);
     PAINTSTRUCT ps{}; HDC dc = BeginPaint(window, &ps);
     RECT client{}; GetClientRect(window, &client);
+    const bool show_prepared=std::exchange(drawing_cache.show_prepared_achievements,false);
+    if (show_prepared && !app.modal_visible && app.popup_hit==HitNone && app.page==Page::Achievements &&
+        (app.hover==HitNone || app.hover==HitAchievements) && achievement_frame_matches(client.right,client.bottom)) {
+        const auto& frame=drawing_cache.achievements;
+        const auto& rect=ps.rcPaint;
+        if (BitBlt(dc,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,
+                   frame.surface->dc,rect.left,rect.top,SRCCOPY) && GdiFlush()) {
+            app.log_console.Show(false);
+            app.hits=frame.hits;
+            app.ui_scale=launcher_scale(client.right,client.bottom);
+            app.content_bottom=frame.content_bottom;
+            drawing_cache.canvas_dirty=true;
+            EndPaint(window,&ps);
+            DeleteObject(dirty);
+            return;
+        }
+    }
     if (client.right > 0 && client.bottom > 0) {
         auto& canvas = drawing_cache.canvas;
-        const bool resized=!canvas || canvas->GetWidth()!=UINT(client.right) || canvas->GetHeight()!=UINT(client.bottom);
+        const bool resized=!canvas || !canvas->Fits(client.right,client.bottom);
+        const bool canvas_was_dirty=std::exchange(drawing_cache.canvas_dirty,false);
+        bool redraw_all=resized || canvas_was_dirty;
         if (resized)
-            canvas=std::make_unique<Bitmap>(client.right,client.bottom,PixelFormat32bppPARGB);
-        { Graphics g(canvas.get());
+            canvas=std::make_unique<PaintSurface>(client.right,client.bottom);
+        const auto& prepared=drawing_cache.achievements.surface;
+        if (!resized && canvas_was_dirty && app.page==Page::Achievements && canvas->previous &&
+            prepared && prepared->previous && prepared->Fits(client.right,client.bottom) &&
+            BitBlt(canvas->dc,0,0,client.right,client.bottom,prepared->dc,0,0,SRCCOPY) && GdiFlush())
+            redraw_all=false;
+        app.ui_scale=launcher_scale(client.right,client.bottom);
+        const auto* backdrop=launcher_backdrop(client.right,client.bottom,app.page==Page::Home);
+        bool backdrop_copied=false;
+        if (canvas->previous && backdrop && backdrop->previous) {
+            const auto& rect=redraw_all?client:ps.rcPaint;
+            const bool clipped=!redraw_all && region_type!=ERROR;
+            if (!clipped || SelectClipRgn(canvas->dc,dirty)!=ERROR) {
+                backdrop_copied=BitBlt(canvas->dc,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,
+                                       backdrop->dc,rect.left,rect.top,SRCCOPY) && GdiFlush();
+            }
+            if (clipped) SelectClipRgn(canvas->dc,nullptr);
+        }
+        { Graphics g(canvas->bitmap.get());
           // A new backing bitmap has no retained pixels. Fully initialize it
           // before presenting, even when Windows invalidated only a thin edge.
-          if(resized)g.SetClip(Rect(0,0,client.right,client.bottom));
+          if(redraw_all)g.SetClip(Rect(0,0,client.right,client.bottom));
           else if(region_type!=ERROR) { Region region(dirty); g.SetClip(&region); }
           else g.SetClip(Rect(ps.rcPaint.left,ps.rcPaint.top,ps.rcPaint.right-ps.rcPaint.left,ps.rcPaint.bottom-ps.rcPaint.top));
-          render_launcher(g,client.right,client.bottom); }
-        Graphics target(dc); target.DrawImage(canvas.get(),Rect(0,0,client.right,client.bottom),
-            0,0,client.right,client.bottom,UnitPixel);
+          render_launcher(g,client.right,client.bottom,backdrop_copied); }
+        const auto& rect = ps.rcPaint;
+        if (canvas->previous) {
+            BitBlt(dc,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,
+                   canvas->dc,rect.left,rect.top,SRCCOPY);
+            GdiFlush();
+        } else {
+            Graphics target(dc);
+            target.DrawImage(canvas->bitmap.get(),Rect(0,0,client.right,client.bottom),
+                             0,0,client.right,client.bottom,UnitPixel);
+        }
+        if (app.game_verified && (resized || app.trophy_directory!=achievement_directory() ||
+            (app.page!=Page::Achievements && app.trophy_has_catalog &&
+             !achievement_frame_matches(client.right,client.bottom))))
+            SetTimer(window,8,35,nullptr);
     }
     EndPaint(window,&ps);
     DeleteObject(dirty);
 }
 
-int render_benchmark(const fs::path& output) {
+bool same_launcher_pixels(Bitmap& actual, Bitmap& expected, int width, int height) {
+    const Rect area(0,0,width,height);
+    BitmapData a{}, b{};
+    if (actual.LockBits(&area,ImageLockModeRead,PixelFormat32bppPARGB,&a)!=Ok) return false;
+    bool matches=false;
+    if (expected.LockBits(&area,ImageLockModeRead,PixelFormat32bppPARGB,&b)==Ok) {
+        matches=true;
+        for (int row=0; row<height; ++row)
+            if (std::memcmp(static_cast<const char*>(a.Scan0)+row*a.Stride,
+                            static_cast<const char*>(b.Scan0)+row*b.Stride,width*4)) {
+                matches=false;
+                break;
+            }
+        expected.UnlockBits(&b);
+    }
+    actual.UnlockBits(&a);
+    return matches;
+}
+
+int render_benchmark(const fs::path& output, const fs::path& trophy_fixtures) {
     GdiplusStartupInput input;
     if(GdiplusStartup(&app.gdiplus_token,&input,nullptr)!=Ok) return 2;
     app.background.reset(Image::FromFile((app.root/L"launcher/assets/launcher-background.png").c_str()));
@@ -2910,6 +3146,18 @@ int render_benchmark(const fs::path& output) {
     for(const auto& d:So5Cheats::Definitions)app.cheat_entries.push_back({d.id,true,true,d.name,{},{},{},{}});
     // Synthetic, read-only UI fixture. No game preparation or owner settings.
     app.game_verified=true;app.detected_title_id=L"CUSA03219";app.detected_game_version=L"01.00";
+    app.trophy_has_catalog=true;
+    app.trophy_catalog[0]=So5Achievements::Entry{'B',false,"First expedition","Complete the first objective.",{}};
+    app.trophy_catalog[1]=So5Achievements::Entry{'S',false,"A new destination","Reach the next area.",{}};
+    app.trophy_catalog[2]=So5Achievements::Entry{'G',false,"Expedition complete","Finish the final objective.",{}};
+    app.trophy_catalog[3]=So5Achievements::Entry{'G',true,"Hidden fixture","Hidden description.",{}};
+    if (!trophy_fixtures.empty()) {
+        app.trophy_catalog[0]->icon=trophy_fixtures/L"bronze.png";
+        app.trophy_catalog[1]->icon=trophy_fixtures/L"silver.png";
+        app.trophy_catalog[2]->icon=trophy_fixtures/L"gold.png";
+        app.trophy_catalog[3]->icon=trophy_fixtures/L"gold.png";
+    }
+    std::memcpy(app.trophy_unlocks[0],"2026-01-03T19:00:00Z",21);
     app.hud_library=std::make_unique<So5Hud::PresetLibrary>(output.parent_path()/L"unused-benchmark-fixture",So5Hud::Aspect::Standard,true);
     app.hud_snapshot.entries={{"Example 16:9",true},{"Example 32:9",false}};
     struct BenchmarkLanguage { const wchar_t* name; const char* code; };
@@ -2918,11 +3166,13 @@ int render_benchmark(const fs::path& output) {
             {L"Русский","ru"}, {L"简体中文","zh-CN"}, {L"繁體中文","zh-TW"}, {L"한국어","ko"}, {L"日本語","ja"}}) {
     app.launcher_language=language.name;
     for(auto size: {std::pair{1360,760},std::pair{1720,1040}}) {
-        for(auto page: {Page::Home,Page::Game,Page::Cheats,Page::Tweaks,Page::Video,Page::Controls,Page::Advanced,Page::Logs}) {
+        for(auto page: {Page::Home,Page::Game,Page::Achievements,Page::Cheats,Page::Tweaks,Page::Video,Page::Controls,Page::Advanced,Page::Logs}) {
             app.page=page;
+            if (page==Page::Achievements) clear_achievement_icons();
             if(page==Page::Logs && app.logs.empty()) for(int i=0;i<1200;++i)
                 app.logs.push_back(L"Benchmark log · Runtime: shader and texture diagnostic line with a deliberately long payload; no game or personal data. Line "+std::to_wstring(i));
             std::vector<double> times;
+            double first_paint_ms=0;
             for(int frame=0;frame<12;++frame) {
                 app.hover=frame%2?HitFsr:HitResolution;
                 LARGE_INTEGER begin{},end{}; QueryPerformanceCounter(&begin);
@@ -2932,13 +3182,15 @@ int render_benchmark(const fs::path& output) {
                     g.Flush(FlushIntentionSync);
                 }
                 QueryPerformanceCounter(&end);
-                if(frame>=2) times.push_back((end.QuadPart-begin.QuadPart)*1000.0/frequency.QuadPart);
+                const double elapsed=(end.QuadPart-begin.QuadPart)*1000.0/frequency.QuadPart;
+                if(frame==0) first_paint_ms=elapsed;
+                if(frame>=2) times.push_back(elapsed);
             }
             std::sort(times.begin(),times.end());
             // A hover-only repaint must produce exactly the same pixels as a full
             // repaint, including transparent artwork, rounded edges and text.
-            const int before=page==Page::Home?HitPlay:page==Page::Game?HitFolder:page==Page::Tweaks?HitTweaks:page==Page::Cheats?HitCheatsToggle:page==Page::Video?HitOutputAspect:page==Page::Controls?HitResetControls:page==Page::Advanced?HitUpdateToggle:HitExportLogs;
-            const int after=page==Page::Home?HitVideo:page==Page::Game?HitPkg:page==Page::Tweaks?HitHome:page==Page::Cheats?HitHome:page==Page::Video?HitResolution:page==Page::Controls?HitController:page==Page::Advanced?HitOverlayGpu:HitClearLogs;
+            const int before=page==Page::Home?HitPlay:page==Page::Game?HitFolder:page==Page::Achievements?HitAchievementsFolder:page==Page::Tweaks?HitTweaks:page==Page::Cheats?HitCheatsToggle:page==Page::Video?HitOutputAspect:page==Page::Controls?HitResetControls:page==Page::Advanced?HitUpdateToggle:HitExportLogs;
+            const int after=page==Page::Home?HitVideo:page==Page::Game?HitPkg:page==Page::Achievements?HitAchievementsImport:page==Page::Tweaks?HitHome:page==Page::Cheats?HitHome:page==Page::Video?HitResolution:page==Page::Controls?HitController:page==Page::Advanced?HitOverlayGpu:HitClearLogs;
             Bitmap retained(size.first,size.second,PixelFormat32bppPARGB), expected(size.first,size.second,PixelFormat32bppPARGB);
             app.hover=before;
             { Graphics g(&retained); render_launcher(g,size.first,size.second); }
@@ -2962,19 +3214,15 @@ int render_benchmark(const fs::path& output) {
             { Graphics g(&retained); g.SetClip(&dirty_region);
               render_launcher(g,size.first,size.second); }
             { Graphics g(&expected); render_launcher(g,size.first,size.second); }
-            Rect area(0,0,size.first,size.second); BitmapData a{},b{};
-            bool matches=false;
-            if(retained.LockBits(&area,ImageLockModeRead,PixelFormat32bppPARGB,&a)==Ok) {
-                if(expected.LockBits(&area,ImageLockModeRead,PixelFormat32bppPARGB,&b)==Ok) {
-                    matches=true;
-                    for(int row=0;row<size.second;++row)
-                        if(std::memcmp(static_cast<const char*>(a.Scan0)+row*a.Stride,
-                                       static_cast<const char*>(b.Scan0)+row*b.Stride,size.first*4)) { matches=false; break; }
-                    expected.UnlockBits(&b);
-                }
-                retained.UnlockBits(&a);
-            }
+            const bool matches=same_launcher_pixels(retained,expected,size.first,size.second);
             all_matches &= matches;
+            if (page==Page::Achievements && !trophy_fixtures.empty()) {
+                for (int id=0;id<3;++id) {
+                    const auto icon=app.trophy_icons.find(id);
+                    all_matches &= icon!=app.trophy_icons.end() && bool(icon->second);
+                }
+                all_matches &= !app.trophy_icons.contains(3);
+            }
             if(!matches && std::string(language.code)=="en") {
                 const CLSID bmp={0x557cf400,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
                 retained.Save((output.parent_path()/L"redraw-retained.bmp").c_str(),&bmp,nullptr);
@@ -2988,6 +3236,10 @@ int render_benchmark(const fs::path& output) {
                 expected.Save((output.parent_path()/L"cheats-launcher-fr-bottom.bmp").c_str(),&bmp,nullptr);
                 app.scroll[int(Page::Cheats)]=0;
             }
+            if(page==Page::Achievements && std::string(language.code)=="fr" && size.first==1360) {
+                const CLSID bmp={0x557cf400,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
+                expected.Save((output.parent_path()/L"achievements-launcher-fr.bmp").c_str(),&bmp,nullptr);
+            }
             if(page==Page::Tweaks && size.first==1360) {
                 const CLSID bmp={0x557cf400,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
                 expected.Save((output.parent_path()/(L"tweaks-launcher-"+std::wstring(language.code,language.code+std::strlen(language.code))+L".bmp")).c_str(),&bmp,nullptr);
@@ -2999,6 +3251,7 @@ int render_benchmark(const fs::path& output) {
             if(!first) report<<",\n"; first=false;
             report<<"    {\"language\":\""<<language.code<<"\",\"width\":"<<size.first<<",\"height\":"<<size.second
                   <<",\"page\":"<<int(page)<<",\"median_ms\":"<<times[times.size()/2]
+                  <<",\"first_paint_ms\":"<<first_paint_ms
                   <<",\"max_ms\":"<<times.back()<<",\"hover_median_ms\":"<<hover_times[hover_times.size()/2]
                   <<",\"hover_p95_ms\":"<<hover_times[hover_times.size()*95/100]
                   <<",\"hover_max_ms\":"<<hover_times.back()<<",\"partial_redraw_matches_full\":"<<(matches?"true":"false")<<"}";
@@ -3006,6 +3259,7 @@ int render_benchmark(const fs::path& output) {
     }
     }
     report<<"\n  ]\n}\n"; report.flush();
+    clear_achievement_icons();
     drawing_cache.Clear();
     app.game_logo.reset(); app.launcher_icon.reset(); app.background.reset();
     GdiplusShutdown(app.gdiplus_token);
@@ -3525,6 +3779,22 @@ void activate(int id) {
     case HitFastForward: app.fast_forward=!app.fast_forward;save_settings();break;
     case HitFastForwardPad: app.fast_forward_pad=!app.fast_forward_pad;save_settings();break;
     case HitGame: app.page = Page::Game; update_game_status(); refresh_saves(); break;
+    case HitAchievements:
+        app.page=Page::Achievements;
+        app.trophy_notice.clear();
+        ensure_achievements();
+        drawing_cache.show_prepared_achievements=true;
+        SetTimer(app.window,7,1000,nullptr);
+        break;
+    case HitAchievementsRefresh: app.trophy_notice.clear(); refresh_achievements(); break;
+    case HitAchievementsFolder: {
+        const auto directory=achievement_directory();
+        std::error_code error;
+        if(!directory.empty()) fs::create_directories(directory,error);
+        if(!directory.empty() && !error) open_path(directory);
+        break;
+    }
+    case HitAchievementsImport: import_achievement_journal();break;
     case HitVideo:
         refresh_target_display(); app.shader_cache_present=fs::is_directory(cache_directory());
         app.page = Page::Video; break;
@@ -3613,9 +3883,16 @@ void activate(int id) {
         const auto output=requested_scene_output();
         for(int height:Ps4RtScene::NativeHeights) {
             const auto size=Ps4RtScene::NativeInput(height,output.width,output.height,requested_aspect_projection());
-            choices.push_back(std::to_wstring(size.width)+L" × "+std::to_wstring(size.height));
+            const auto dimensions=std::to_wstring(size.width)+L" × "+std::to_wstring(size.height);
+            choices.push_back(height==Ps4RtScene::MatchOutput?
+                std::wstring(loc(L"Identique à la sortie",L"Match output"))+L" · "+dimensions:dimensions);
         }
-        open_selector(HitNativeRender,choices);break;
+        open_selector(HitNativeRender,choices);
+        if(app.low_vram && app.popup_hit==HitNativeRender) {
+            app.popup_enabled.assign(choices.size(),true);
+            app.popup_enabled.back()=false;
+        }
+        break;
     }
     case HitResolution:
         refresh_target_display();
@@ -3992,7 +4269,8 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         RECT client{}; GetClientRect(window, &client);
         const int required = app.page == Page::Controls ? 1200 : app.page == Page::Game ? 900 :
                              app.page == Page::Advanced ? 2168 : app.page == Page::Video ? 1000 :
-                             app.page == Page::Tweaks ? tweaks_content_height : app.page == Page::Mods ? mods_content_height() : app.page == Page::Cheats ? cheats_content_height() : 0;
+                             app.page == Page::Tweaks ? tweaks_content_height : app.page == Page::Mods ? mods_content_height() : app.page == Page::Cheats ? cheats_content_height() :
+                             app.page == Page::Achievements ? achievements_content_height() : 0;
         const int maximum = std::max(0, required - (static_cast<int>(client.bottom/app.ui_scale) - kHeaderHeight - 28));
         int& offset = app.scroll[static_cast<int>(app.page)];
         offset = std::clamp(offset - GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA * 72, 0, maximum);
@@ -4139,6 +4417,27 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         }
         InvalidateRect(window, nullptr, FALSE); return 0;
     case WM_TIMER:
+        if (wparam==8) {
+            if (achievement_warmup.valid() &&
+                achievement_warmup.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) return 0;
+            KillTimer(window,8);
+            finish_achievement_warmup();
+            if (!app.game_verified || IsIconic(window)) return 0;
+            RECT client{};
+            GetClientRect(window,&client);
+            const REAL scale=launcher_scale(client.right,client.bottom);
+            if (client.right<=0 || client.bottom<=0) return 0;
+            ensure_achievements(app.page==Page::Achievements?window:nullptr);
+            start_achievement_warmup(scale,int(client.bottom/scale));
+            if (achievement_warmup.valid()) SetTimer(window,8,25,nullptr);
+            else prepare_achievement_frame(client.right,client.bottom);
+            return 0;
+        }
+        if(wparam==7) {
+            if(app.page!=Page::Achievements) KillTimer(window,7);
+            else if(!IsIconic(window)) refresh_achievement_journal(window);
+            return 0;
+        }
         if(wparam==6) {
             KillTimer(window,6);SendMessageW(window,WM_LOG_UPDATED,1,0);return 0;
         }
@@ -4216,6 +4515,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     return DefWindowProcW(window, message, wparam, lparam);
 }
 #include "cockpit_dialog_test.inc"
+#include "cockpit_achievement_benchmark.inc"
 } // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
@@ -4307,7 +4607,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
             app.popup_hit=HitFsr;app.popup_values={loc(L"Désactivé",L"Disabled"),L"FSR 3.1",L"FSR 4",L"DLSS"};
             apply_selector(0);if(app.fsr!=L"off") return 4;
             for(size_t i=0;i<Ps4RtScene::NativeHeights.size();++i) {
-                app.popup_hit=HitNativeRender;app.popup_values={L"720p",L"1080p",L"1440p",L"2160p"};
+                app.popup_hit=HitNativeRender;app.popup_values={L"720p",L"1080p",L"1440p",L"2160p",L"Match output"};
                 apply_selector(int(i));
                 const int height=Ps4RtScene::NativeHeights[i];
                 if(app.native_render_height!=height || GetPrivateProfileIntW(L"Launcher",L"NativeRenderHeight",0,app.config.c_str())!=UINT(height)) return 5;
@@ -4322,10 +4622,16 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         std::ofstream(fixture/L"result.json")<<"{\"passed\":true,\"languages\":12,\"manual_choices\":48,\"temporal_override_blocked\":48}\n";
         return 0;
     }
-    if(arguments && (argument_count==3 || argument_count==4) && std::wstring(arguments[1])==L"--ui-benchmark") {
-        if (argument_count == 4) app.root = arguments[3];
+    if(arguments && argument_count==5 && std::wstring(arguments[1])==L"--achievement-click-benchmark") {
+        const fs::path report=arguments[2], assets=arguments[3], icons=arguments[4];
+        LocalFree(arguments);
+        return achievement_click_benchmark(instance,report,assets,icons);
+    }
+    if(arguments && argument_count>=3 && argument_count<=5 && std::wstring(arguments[1])==L"--ui-benchmark") {
+        if (argument_count >= 4) app.root = arguments[3];
+        const fs::path trophy_fixtures=argument_count==5?fs::path(arguments[4]):fs::path();
         const fs::path report=arguments[2]; LocalFree(arguments);
-        return render_benchmark(report);
+        return render_benchmark(report,trophy_fixtures);
     }
     if (arguments && argument_count == 3 && std::wstring(arguments[1]) == L"--native-prepare-test") {
         int result = 0;
@@ -4382,7 +4688,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
     RECT work = app.target_display.info.rcWork;
     int width = std::min(1580,int((work.right-work.left)*.84));
     int height = std::min(940,int((work.bottom-work.top)*.84));
-    const std::wstring caption = std::wstring(L"STAR OCEAN 5 · Launcher Windows ") + kVersion;
+    const std::wstring caption = std::wstring(L"STAR OCEAN 5 · Launcher Windows ") + PS4RT_DISPLAY_VERSION_WSTRING;
     app.window = CreateWindowExW(WS_EX_APPWINDOW, kClassName, caption.c_str(),
         WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
         work.left + (work.right - work.left - width) / 2,
@@ -4429,6 +4735,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    finish_achievement_warmup();
+    clear_achievement_icons();
     drawing_cache.Clear();
     app.save_preview.reset();
     app.game_logo.reset();

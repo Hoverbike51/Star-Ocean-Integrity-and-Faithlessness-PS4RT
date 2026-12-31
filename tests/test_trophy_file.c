@@ -44,6 +44,13 @@ int main(void) {
     assert(!strcmp(saved[1],"2026-11-05T20:00:00Z"));
     assert(trophy_file_note(1)==TROPHY_FILE_UNCHANGED);
     assert(read_body(path,after,sizeof(after))==n && !memcmp(before,after,n));
+    char earlier[128][21];
+    const char *legacy="{\"unlocked\":{\"001\":\"2025-11-05T20:00:00Z\",\"003\":\"2025-11-06T20:00:00Z\"}}";
+    assert(trophy_file_parse(legacy,strlen(legacy),earlier));
+    assert(trophy_file_merge(path,earlier)==TROPHY_FILE_SAVED);
+    assert(trophy_file_read(path,saved)==TROPHY_FILE_UNCHANGED);
+    assert(!strcmp(saved[1],"2026-11-05T20:00:00Z") && !strcmp(saved[3],"2025-11-06T20:00:00Z"));
+    assert(trophy_file_merge(path,earlier)==TROPHY_FILE_UNCHANGED);
     for (int id=0;id<128;++id) {
         enum TrophyFileResult r=trophy_file_note(id);
         assert(r==TROPHY_FILE_SAVED || r==TROPHY_FILE_UNCHANGED);

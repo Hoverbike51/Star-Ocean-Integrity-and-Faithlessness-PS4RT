@@ -468,6 +468,7 @@ bool TemporalUpscaler::OnFrameStart(VAddr display_address) {
     applied_upscaler = upscaler;
     last_active = active;
     last_jitter = jitter_on;
+    const bool resolved_last_frame = dispatched_last_frame;
     dispatched_last_frame = false;
 
     // The display pass of an upscaled frame reads the upscaled UI image.
@@ -502,8 +503,9 @@ bool TemporalUpscaler::OnFrameStart(VAddr display_address) {
     snapshot_taken = false;
     opaque_valid = false;
     mask_ready = false;
-    // Halton(2, 3); the menu or toggle 1 << 25 disables it.
-    if (!jitter_on) {
+    // Avoid shifting the directly presented title/fallback image before the
+    // previous frame proved that temporal reconstruction was active.
+    if (!jitter_on || !resolved_last_frame || changed) {
         jitter = {};
         return changed;
     }

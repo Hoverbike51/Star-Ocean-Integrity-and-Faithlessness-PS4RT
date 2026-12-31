@@ -84,6 +84,9 @@ int main(int argc,char** argv) {
     assert(!readiness.Observe(false) && readiness.misses==1);
     readiness.Reset();assert(!readiness.Exhausted() && readiness.misses==0);
     using namespace Ps4RtUltrawide;
+    const auto desktop_preview=Ps4RtOutput::Filter(Ps4RtOutput::Fitting(1856,984),Ps4RtOutput::Ratio24_9);
+    assert(Ps4RtOutput::Select(-1,desktop_preview)==Ps4RtOutput::Find(1600,600));
+    assert(Ps4RtOutput::Group(Ps4RtOutput::Find(3840,1440))==Ps4RtOutput::Ratio24_9);
     std::vector<unsigned char> image(AspectAddress+4);
     std::memcpy(image.data()+0x4b0,Constructor,sizeof Constructor);
     std::memcpy(image.data()+0x1eef4,Consumer,sizeof Consumer);
@@ -109,7 +112,8 @@ int main(int argc,char** argv) {
     assert(!Patch(image,"CUSA03219","01.00",Ps4RtOutput::Find(3440,1440)));
     image=pristine;
     for(const int output:{Ps4RtOutput::Find(3440,1440),Ps4RtOutput::Find(5120,1440),
-                          Ps4RtOutput::Find(1600,686),Ps4RtOutput::Find(1600,450)}) {
+                          Ps4RtOutput::Find(1600,686),Ps4RtOutput::Find(1600,450),
+                          Ps4RtOutput::Find(3840,1440),Ps4RtOutput::Find(2880,1080)}) {
         assert(output>=0 && Wide(output));
         image=pristine;
         assert(Patch(image,"CUSA03219","01.00",output));
@@ -128,6 +132,10 @@ int main(int argc,char** argv) {
         assert(input.height==1080 && std::abs(float(input.width)/1080-ratio)<.002);
         assert(CameraMatches(1.7f/ratio,1.7f,output));
         assert(!CameraMatches(1.7f/(16.f/9),1.7f,output));
+        if(Ps4RtOutput::Group(output)==Ps4RtOutput::Ratio24_9) {
+            const auto native=Ps4RtScene::RequestedInput(false,0,content.height,content.width,content.height,true);
+            assert(native.width==content.width && native.height==content.height);
+        }
         // Same vertical FOV, more visible horizontal content; no vertical crop.
         const float side_point=(16.f/9+ratio)*.5f/1.7f;
         assert(side_point*1.7f/(16.f/9)>1.f && side_point*1.7f/ratio<1.f);

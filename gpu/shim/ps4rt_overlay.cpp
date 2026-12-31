@@ -1,4 +1,5 @@
 #include "so5_texture_mods.h"
+#include "so5_achievements.h"
 #include "../../src/runtime_cheats.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ps4rt_overlay.h"
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -28,6 +30,7 @@
 #include "ps4rt_menu_sounds.h"
 #include "ps4rt_graphics.h"
 #include "ps4rt_scene_preset.h"
+#include "ps4rt_low_vram.h"
 #include "ps4rt_hud_runtime.h"
 #include "ps4rt_camera_comfort.h"
 #include "ps4rt_exploration_leader.h"
@@ -72,6 +75,9 @@ std::atomic<u32> background_done{0}, background_total{0};
 std::mutex notice_mutex;
 std::string notice_text;
 std::atomic<s64> notice_until{0}; // steady_clock milliseconds
+std::array<std::atomic<uint64_t>,2> queued_trophies{};
+std::atomic<s64> trophy_until{0};
+std::string trophy_name;
 bool dirty = false; // settings changed while open: saved on close
 bool focus_graphics = false;
 Ps4RtMenuInput::Controllers menu_controllers;
@@ -975,6 +981,60 @@ bool NoticeActive() {
     return notice_until.load(std::memory_order_relaxed) > NowMs();
 }
 
+bool TrophyToastPending() {
+    if(queued_trophies[0].load(std::memory_order_relaxed) ||
+       queued_trophies[1].load(std::memory_order_relaxed))return true;
+    auto until=trophy_until.load(std::memory_order_relaxed);
+    if(!until)return false;
+    if(until>NowMs())return true;
+    trophy_until.compare_exchange_strong(until,0,std::memory_order_relaxed);
+    return false;
+}
+
+void DrawTrophyToast() {
+    if(loading || menu_open || choice_active || text_entry_active)return;
+    const auto now=NowMs();
+    if(trophy_until.load(std::memory_order_relaxed)<=now) {
+        int id=-1;
+        for(unsigned word=0;word<queued_trophies.size();++word) {
+            const auto bits=queued_trophies[word].load(std::memory_order_relaxed);
+            if(!bits)continue;
+            const unsigned bit=std::countr_zero(bits);
+            queued_trophies[word].fetch_and(~(uint64_t{1}<<bit),std::memory_order_relaxed);
+            id=int(word*64+bit);
+            break;
+        }
+        if(id<0)return;
+        static const auto catalog=[] {
+            const auto* path=_wgetenv(So5Achievements::CatalogEnvironment);
+            return path && *path ? So5Achievements::ReadCatalog(path) : std::nullopt;
+        }();
+        trophy_name=catalog && (*catalog)[id] ? (*catalog)[id]->name :
+            std::string(Tr(L"Trophy",L"Trophée"))+" #"+std::to_string(id);
+        trophy_until.store(now+3500,std::memory_order_relaxed);
+        menu_sounds.Play(Ps4RtMenuSounds::Cue::Trophy);
+    }
+
+    const auto* viewport=ImGui::GetMainViewport();
+    const float pad=16.0f*base_scale;
+    ImGui::SetNextWindowPos({viewport->WorkPos.x+viewport->WorkSize.x-pad,
+                            viewport->WorkPos.y+pad},ImGuiCond_Always,{1,0});
+    ImGui::SetNextWindowBgAlpha(.94f);
+    ImGui::PushStyleColor(ImGuiCol_Border,IM_COL32(82,207,244,200));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,1.f);
+    ImGui::Begin("##so5-achievement-unlocked",nullptr,ImGuiWindowFlags_NoDecoration |
+                 ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+                 ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
+                 ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::TextColored({.95f,.76f,.40f,1.f},"%s",Tr(L"Achievement unlocked",L"Succès débloqué"));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+std::min(290.f*base_scale,viewport->WorkSize.x*.55f));
+    ImGui::TextUnformatted(trophy_name.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+}
+
 void Notice() {
     std::string text;
     {
@@ -1481,7 +1541,7 @@ void SetLoading(bool active, u32 done, u32 total) {
 bool Visible() {
     const auto& s = Ps4RtSettings::Get();
     return initialized && (loading || background_total || menu_open || text_entry_active || choice_active ||
-                           choice_retiring || s.show_fps || NoticeActive());
+                           choice_retiring || s.show_fps || NoticeActive() || TrophyToastPending());
 }
 
 bool CapturesInput() {
@@ -1592,6 +1652,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent,
     if (NoticeActive()) {
         Notice();
     }
+    if(TrophyToastPending())DrawTrophyToast();
     if (background_total && !loading && !menu_open) {
         BackgroundLoading();
     }
@@ -1602,7 +1663,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent,
         ChoiceBox();
     }
     if(title_screen && !menu_open && !loading && !choice_active) {
-        const std::string version=std::string("Windows v")+PS4RT_VERSION_STRING;
+        const std::string version=std::string("Windows v")+PS4RT_DISPLAY_VERSION_STRING;
         const float font=18.0f*scale,margin=24.0f*scale;
         const auto size=ImGui::GetFont()->CalcTextSizeA(font,FLT_MAX,0,version.c_str());
         auto* draw=ImGui::GetForegroundDrawList();
@@ -1633,3 +1694,9 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent,
 }
 
 } // namespace Ps4RtOverlay
+
+extern "C" void ps4rtgpu_trophy_unlocked(int32_t id) {
+    if(id<0 || id>=So5Achievements::Limit)return;
+    Ps4RtOverlay::queued_trophies[unsigned(id)/64].fetch_or(uint64_t{1}<<(unsigned(id)%64),
+                                                           std::memory_order_relaxed);
+}
