@@ -19,6 +19,13 @@ namespace Ps4RtMenuSounds {
 
 enum class Cue : unsigned { Navigate, Confirm, Cancel, Open, Trophy, Count };
 constexpr int kSampleRate = 48000;
+// Preserve the user's requested gain up to 200% when there is headroom.
+// The cue peak cap is not a master-volume change and avoids hard clipping.
+inline float TrophyGain(int percent,float peak) {
+    if(!std::isfinite(peak) || peak<0.f)return 0.f;
+    const float requested=float(std::clamp(percent,0,200))*.01f;
+    return peak>0.f?std::min(requested,0.98f/peak):requested;
+}
 
 // Retained as a device-independent synthetic fallback (also used by the unit test).
 inline std::vector<float> MakeCue(Cue cue) {
@@ -73,6 +80,7 @@ class Player {
         SDL_AudioSpec format{};
         std::vector<Uint8> pcm;
         bool recorded = false;
+        float peak = 0.5f;
     };
 
     std::array<Sample, unsigned(Cue::Count)> samples_{};
@@ -123,6 +131,25 @@ class Player {
         return valid;
     }
 
+    static bool MeasureTrophyPeak(Sample& sample) {
+        SDL_AudioSpec dst=sample.format;
+        dst.format=SDL_AUDIO_F32;
+        Uint8* raw=nullptr;int length=0;
+        if(!SDL_ConvertAudioSamples(&sample.format,sample.pcm.data(),int(sample.pcm.size()),
+                                    &dst,&raw,&length))return false;
+        // Meter only: original WAV bytes and playback PCM remain unchanged.
+        float peak=0.f;
+        bool valid=raw && length>0 && length%int(sizeof(float))==0;
+        for(int at=0;valid && at<length;at+=int(sizeof(float))) {
+            float value=0.f;std::memcpy(&value,raw+at,sizeof(value));
+            if(!std::isfinite(value)){valid=false;break;}
+            peak=std::max(peak,std::fabs(value));
+        }
+        SDL_free(raw);
+        if(valid)sample.peak=peak;
+        return valid;
+    }
+
 public:
     void Init(const char* trophy_directory=nullptr) {
         if (initialized_) return;
@@ -134,7 +161,6 @@ public:
         }
         const char* volume = std::getenv("PS4RT_MENU_SOUND_VOLUME");
         gain_ = volume ? float(std::clamp(std::atoi(volume), 0, 100)) / 100.0f : 0.65f;
-        if (gain_ <= 0.0f) return;
         if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
             std::fprintf(stderr, "Overlay sounds: SDL audio init failed: %s\n", SDL_GetError());
             return;
@@ -184,7 +210,7 @@ public:
         static constexpr const char* filenames[]={"legacy.wav","legacy-platinum.wav","modern.wav","modern-platinum.wav"};
         for(unsigned i=0;i<trophy_samples_.size();++i) {
             auto& sample=trophy_samples_[i];
-            if(!LoadSample(trophy_directory,filenames[i],sample))continue;
+            if(!LoadSample(trophy_directory,filenames[i],sample) || !MeasureTrophyPeak(sample))continue;
             auto* voice=SDL_CreateAudioStream(&sample.format,nullptr);
             if(!voice)continue;
             if(!SDL_BindAudioStream(device_,voice)) {SDL_DestroyAudioStream(voice);continue;}
@@ -195,14 +221,23 @@ public:
                     recorded_count, streams, int(gain_ * 100.0f));
     }
 
-    void PlayTrophy(int style_base,bool platinum) {
-        if(!device_)return;
+    bool PlayTrophy(int style_base,bool platinum,int volume_percent) {
+        if(!device_ || volume_percent<=0)return false;
         const int index=style_base+(platinum?1:0);
         if((style_base==0||style_base==2) && trophy_voices_[index] && !trophy_samples_[index].pcm.empty()) {
             auto* voice=trophy_voices_[index]; const auto& sample=trophy_samples_[index];
             SDL_ClearAudioStream(voice);
-            SDL_PutAudioStreamData(voice,sample.pcm.data(),int(sample.pcm.size()));
-        } else Play(Cue::Trophy);
+            if(!SDL_SetAudioStreamGain(voice,TrophyGain(volume_percent,sample.peak)))return false;
+            return SDL_PutAudioStreamData(voice,sample.pcm.data(),int(sample.pcm.size()));
+        } else {
+            // Same independent volume for the existing generic fallback.
+            const unsigned cue=unsigned(Cue::Trophy);
+            if(voices_[cue].empty() || samples_[cue].pcm.empty())return false;
+            auto* voice=voices_[cue].front();
+            SDL_ClearAudioStream(voice);
+            if(!SDL_SetAudioStreamGain(voice,TrophyGain(volume_percent,samples_[cue].peak)))return false;
+            return SDL_PutAudioStreamData(voice,samples_[cue].pcm.data(),int(samples_[cue].pcm.size()));
+        }
     }
 
     void Play(Cue cue) {

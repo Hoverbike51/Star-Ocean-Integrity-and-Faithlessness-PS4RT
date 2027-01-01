@@ -9,7 +9,8 @@
 #include <span>
 
 namespace So5AchievementManual {
-inline constexpr wchar_t FileName[]=L"catalogue.json";
+inline constexpr wchar_t FileName[]=L"catalog.json";
+inline constexpr wchar_t LegacyFileName[]=L"catalogue.json";
 enum class Mode { Automatic, Unlocked, Locked };
 struct Override {
     Mode mode=Mode::Automatic;
@@ -102,8 +103,11 @@ struct Identity {
     std::string installation_key,build_revision;
     bool operator==(const Identity&) const=default;
 };
+using LocalAuthorizations=std::array<std::array<char,21>,41>;
 struct Document {
     Overrides states{};
+    LocalAuthorizations owner_local{},natural_local{},legacy_local{};
+    std::array<char,21> derived_platinum{};
     Identity identity;
     bool needs_rewrite=false;
 };
@@ -252,7 +256,7 @@ inline bool ReadRecords(TrophyJson& j,const So5Achievements::Catalog& canonical,
     if(j.at<j.end&&*j.at!=']')for(;;) {
         if(!trophy_json_take(&j,'{'))return false;
         unsigned id=So5Achievements::Limit,fields=0;
-        std::string name,state,stamp;
+        std::string name,state,stamp,ownerStamp,ownerState,naturalStamp,legacyStamp,derivedStamp;
         for(;;) {
             std::string field;
             if(!ReadString(j,field,32)||!trophy_json_take(&j,':'))return false;
@@ -268,6 +272,21 @@ inline bool ReadRecords(TrophyJson& j,const So5Achievements::Catalog& canonical,
             }else if(field=="unlockedAt" && !(fields&8)) {
                 if(!ReadString(j,stamp,20)||stamp.size()!=20||!ValidTimestamp(stamp.c_str()))return false;
                 fields|=8;
+            }else if(field=="localAuthorizedAt" && !(fields&16)) {
+                if(!ReadString(j,ownerStamp,20)||ownerStamp.size()!=20||!ValidTimestamp(ownerStamp.c_str()))return false;
+                fields|=16;
+            }else if(field=="localState" && !(fields&32)) {
+                if(!ReadString(j,ownerState,16)||ownerState!="unlocked")return false;
+                fields|=32;
+            }else if(field=="naturalEarnedAt" && !(fields&64)) {
+                if(!ReadString(j,naturalStamp,20)||naturalStamp.size()!=20||!ValidTimestamp(naturalStamp.c_str()))return false;
+                fields|=64;
+            }else if(field=="legacyUnverifiedAt" && !(fields&128)) {
+                if(!ReadString(j,legacyStamp,20)||legacyStamp.size()!=20||!ValidTimestamp(legacyStamp.c_str()))return false;
+                fields|=128;
+            }else if(field=="derivedLocalPlatinumAt" && !(fields&256)) {
+                if(!ReadString(j,derivedStamp,20)||derivedStamp.size()!=20||!ValidTimestamp(derivedStamp.c_str()))return false;
+                fields|=256;
             }else return false;
             trophy_json_space(&j);
             if(j.at==j.end)return false;
@@ -280,6 +299,24 @@ inline bool ReadRecords(TrophyJson& j,const So5Achievements::Catalog& canonical,
         // refresh may improve a name; canonicalize it without losing its state.
         if(name!=canonical[id]->name)parsed.needs_rewrite=true;
         auto& current=parsed.states[id];
+        if((fields&32)&&!(fields&16))return false;
+        if(fields&16) {
+            if(id>=parsed.owner_local.size()||id==0)return false;
+            std::memcpy(parsed.owner_local[id].data(),ownerStamp.c_str(),21);
+        }
+        if(fields&64) {
+            if(id>=parsed.natural_local.size())return false;
+            std::memcpy(parsed.natural_local[id].data(),naturalStamp.c_str(),21);
+        }
+        if(fields&128) {
+            if(id>=parsed.legacy_local.size())return false;
+            std::memcpy(parsed.legacy_local[id].data(),legacyStamp.c_str(),21);
+        }
+        if(fields&256) {
+            if(id!=0)return false;
+            std::memcpy(parsed.derived_platinum.data(),derivedStamp.c_str(),21);
+        }
+        fields&=15;
         if(state=="automatic" && fields==7)current.mode=Mode::Automatic;
         else if(state=="locked" && fields==7)current.mode=Mode::Locked;
         else if(state=="unlocked" && fields==15) {
@@ -333,7 +370,9 @@ inline bool ParseV2(std::string_view text,const So5Achievements::Catalog& canoni
 }
 
 inline std::string Serialize(const So5Achievements::Catalog& canonical,const Overrides& states,
-                             const Identity& identity) {
+                             const Identity& identity,const LocalAuthorizations& owner={},
+                             const LocalAuthorizations& natural={},const LocalAuthorizations& legacy={},
+                             const std::array<char,21>& derived={}) {
     if(!ValidCanonical(canonical)||Validate(canonical,states)!=Result::Loaded||
        !ValidInstallationKey(identity.installation_key)||!ValidBuildRevision(identity.build_revision))return {};
     std::string text="{\n  \"version\": 2,\n  \"installationKey\": ";
@@ -354,6 +393,23 @@ inline std::string Serialize(const So5Achievements::Catalog& canonical,const Ove
             text+=", \"unlockedAt\": ";
             AppendJsonString(text,std::string_view(state.timestamp.data(),20));
         }
+        if(id>0&&size_t(id)<owner.size()&&owner[id][0]) {
+            if(!ValidTimestamp(owner[id].data()))return {};
+            text+=", \"localState\": \"unlocked\", \"localAuthorizedAt\": ";
+            AppendJsonString(text,std::string_view(owner[id].data(),20));
+        }
+        if(size_t(id)<natural.size()&&natural[id][0]) {
+            if(!ValidTimestamp(natural[id].data()))return {};
+            text+=", \"naturalEarnedAt\": ";AppendJsonString(text,std::string_view(natural[id].data(),20));
+        }
+        if(size_t(id)<legacy.size()&&legacy[id][0]) {
+            if(!ValidTimestamp(legacy[id].data()))return {};
+            text+=", \"legacyUnverifiedAt\": ";AppendJsonString(text,std::string_view(legacy[id].data(),20));
+        }
+        if(id==0&&derived[0]) {
+            if(!ValidTimestamp(derived.data()))return {};
+            text+=", \"derivedLocalPlatinumAt\": ";AppendJsonString(text,std::string_view(derived.data(),20));
+        }
         text+='}';
     }
     text+="\n  ]\n}\n";
@@ -361,7 +417,7 @@ inline std::string Serialize(const So5Achievements::Catalog& canonical,const Ove
 }
 
 inline Result ReadDocument(const std::filesystem::path& path,const So5Achievements::Catalog& canonical,Document& out) {
-    if(path.empty() || path.filename()!=FileName || !ValidCanonical(canonical))return Result::Invalid;
+    if(path.empty() || (path.filename()!=FileName && path.filename()!=LegacyFileName) || !ValidCanonical(canonical))return Result::Invalid;
     HANDLE input=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,
                              OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(input==INVALID_HANDLE_VALUE) {
@@ -501,6 +557,17 @@ inline void PublishResult(Document& parsed,Overrides& out,Identity* identity) {
 inline Result EnsureV2(const std::filesystem::path& path,const So5Achievements::Catalog& canonical,
                        std::string_view buildRevision,Overrides& out,Identity* identity=nullptr) {
     if(!ValidBuildRevision(buildRevision))return Result::Invalid;
+    if(path.filename()!=FileName)return Result::Invalid;
+    // Rename old canonical name once; retain both unchanged if both are present.
+    if(GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES) {
+        const auto old=path.parent_path()/LegacyFileName;
+        const DWORD attrs=GetFileAttributesW(old.c_str());
+        if(attrs!=INVALID_FILE_ATTRIBUTES) {
+            if(attrs&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))return Result::Invalid;
+            if(!MoveFileExW(old.c_str(),path.c_str(),MOVEFILE_WRITE_THROUGH)&&
+               GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES)return Result::IoError;
+        }
+    }
     Document observed{};
     auto read=ReadDocument(path,canonical,observed);
     if(read!=Result::Loaded&&read!=Result::Missing)return read;
@@ -518,7 +585,7 @@ inline Result EnsureV2(const std::filesystem::path& path,const So5Achievements::
         return Result::Unchanged;
     }
     if(!RefreshIdentity(observed.identity,buildRevision))return Result::IoError;
-    const auto result=AtomicWrite(path,Serialize(canonical,observed.states,observed.identity));
+    const auto result=AtomicWrite(path,Serialize(canonical,observed.states,observed.identity,observed.owner_local,observed.natural_local,observed.legacy_local,observed.derived_platinum));
     if(result==Result::Saved)PublishResult(observed,out,identity);
     return result;
 }
@@ -532,7 +599,7 @@ inline Result RenewIdentity(const std::filesystem::path& path,const So5Achieveme
     if(read!=Result::Loaded)return read;
     observed.identity.build_revision.clear();
     if(!RefreshIdentity(observed.identity,buildRevision))return Result::IoError;
-    const auto result=AtomicWrite(path,Serialize(canonical,observed.states,observed.identity));
+    const auto result=AtomicWrite(path,Serialize(canonical,observed.states,observed.identity,observed.owner_local,observed.natural_local,observed.legacy_local,observed.derived_platinum));
     if(result==Result::Saved)PublishResult(observed,out,&identity);
     return result;
 }
@@ -566,11 +633,52 @@ inline Result Apply(const std::filesystem::path& path,const So5Achievements::Cat
         return Result::Unchanged;
     }
     if(!RefreshIdentity(observed.identity,buildRevision))return Result::IoError;
-    const auto result=AtomicWrite(path,Serialize(canonical,observed.states,observed.identity));
+    const auto result=AtomicWrite(path,Serialize(canonical,observed.states,observed.identity,observed.owner_local,observed.natural_local,observed.legacy_local,observed.derived_platinum));
     if(result==Result::Saved)PublishResult(observed,out,identity);
     return result;
 }
 
+
+// A readable mirror of the authenticated local ledger. Never use this mirror
+// alone to authorize state or to count a Platinum.
+inline Result SyncOwnerMirror(const std::filesystem::path& path,const So5Achievements::Catalog& canonical,
+                              const LocalAuthorizations& owner) {
+    Document observed{};
+    auto read=ReadDocument(path,canonical,observed);
+    if(read!=Result::Loaded)return read;
+    if(observed.owner_local==owner)return Result::Unchanged;
+    CatalogueLock lock;if(Acquire(path,lock)!=Result::Loaded)return Result::Busy;
+    read=ReadDocument(path,canonical,observed);
+    if(read!=Result::Loaded)return read;
+    if(observed.owner_local==owner)return Result::Unchanged;
+    observed.owner_local=owner;
+    return AtomicWrite(path,Serialize(canonical,observed.states,observed.identity,observed.owner_local,observed.natural_local,observed.legacy_local,observed.derived_platinum));
+}
+
+inline Result SyncProgressMirror(const std::filesystem::path& path,const So5Achievements::Catalog& canonical,
+                                 const TrophyJournal& journal) {
+    Document observed{};LocalAuthorizations owner{},natural{},legacy{};
+    for(size_t id=0;id<owner.size();++id) {
+        if(id)std::memcpy(owner[id].data(),journal.authorized[id],21);
+        std::memcpy(natural[id].data(),journal.natural[id],21);
+        std::memcpy(legacy[id].data(),journal.legacy[id],21);
+    }
+    if(trophy_journal_all_natural(&journal)) {
+        // The natural Platinum is derived from the latest natural award.
+        for(size_t id=1;id<natural.size();++id)
+            if(std::memcmp(natural[id].data(),natural[0].data(),20)>0)natural[0]=natural[id];
+    }
+    std::array<char,21> derived{};
+    char effective[128][21]{};
+    if(!natural[0][0]&&trophy_journal_qualified(&journal,effective,0))std::memcpy(derived.data(),effective[0],21);
+    const auto same=[&](const Document& d){return d.owner_local==owner&&d.natural_local==natural&&d.legacy_local==legacy&&d.derived_platinum==derived;};
+    auto read=ReadDocument(path,canonical,observed);
+    if(read!=Result::Loaded)return read;if(same(observed))return Result::Unchanged;
+    CatalogueLock lock;if(Acquire(path,lock)!=Result::Loaded)return Result::Busy;
+    read=ReadDocument(path,canonical,observed);
+    if(read!=Result::Loaded)return read;if(same(observed))return Result::Unchanged;
+    return AtomicWrite(path,Serialize(canonical,observed.states,observed.identity,owner,natural,legacy,derived));
+}
 
 // Call on a COPY of the real journal for presentation only. Applying the same
 // overrides to every rendering of the journal yields stable UTC timestamps.

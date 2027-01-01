@@ -112,6 +112,7 @@ ImTextureData* menu_art_texture = nullptr;
 ImVec2 menu_art_size{};
 float base_scale = 1.0f;
 ImFont* performance_font = nullptr;
+ImFont* completion_bold_font = nullptr;
 
 // Present rate for the FPS counter.
 std::chrono::steady_clock::time_point last_present{};
@@ -1002,7 +1003,7 @@ void DrawTrophyToast() {
     if(!GradeTexture(entry.grade,false))style=TrophyUi::Style::Generic;
     if(frame->started) {
         TrophyState(true);
-        menu_sounds.PlayTrophy(style==TrophyUi::Style::Legacy?0:style==TrophyUi::Style::Modern?2:-1,entry.grade=='P');
+        PlayActiveTrophySound(entry.grade=='P');
     }
     const float opacity=TrophyUi::Opacity(*frame);
     const auto* viewport=ImGui::GetMainViewport();
@@ -1138,6 +1139,20 @@ void ConfigureMenuAppearance() {
     monitoring.FontDataOwnedByAtlas=false;
     performance_font=io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(ps4rt_font_ttf),
         int(ps4rt_font_ttf_end-ps4rt_font_ttf),18.0f,&monitoring);
+    // The completion label is English in every locale. Use the player's native
+    // bold UI font, without bundling or downloading platform font files.
+    completion_bold_font=nullptr;
+    wchar_t font_windows[MAX_PATH]{};
+    const auto windows_length=GetWindowsDirectoryW(font_windows,MAX_PATH);
+    if(windows_length && windows_length<MAX_PATH) {
+        for(const auto* name:{L"segoeuib.ttf",L"arialbd.ttf"}) {
+            const auto path=std::filesystem::path(font_windows)/L"Fonts"/name;
+            std::error_code error;
+            if(!std::filesystem::is_regular_file(path,error) || error)continue;
+            completion_bold_font=io.Fonts->AddFontFromFileTTF(path.string().c_str(),28.f);
+            if(completion_bold_font)break;
+        }
+    }
 
 }
 

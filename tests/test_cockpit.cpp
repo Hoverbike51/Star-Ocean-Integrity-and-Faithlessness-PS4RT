@@ -14,8 +14,11 @@ int main(int argc,char** argv) {
     const auto trophy_test=config.parent_path()/ ("so5-cockpit-trophy-"+std::to_string(GetCurrentProcessId()));
     assert(std::filesystem::create_directory(trophy_test));
     auto journal=trophy_test/"journal.json",grant=trophy_test/"grant.json",pending=trophy_test/"pending.json";
-    {std::ofstream(journal)<<R"({"unlocked":{"001":"2026-01-01T10:00:00Z"}})";}
-    {std::ofstream(grant)<<R"({"unlocked":{"002":"2026-01-01T10:00:00Z"}})";}
+    // Isolated fixture for the unified local journal (never player data).
+    TrophyJournal local_fixture{};
+    std::memcpy(local_fixture.natural[1],"2026-01-01T10:00:00Z",21);
+    std::memcpy(local_fixture.authorized[2],"2026-01-01T10:00:00Z",21);
+    assert(trophy_journal_publish(journal.c_str(),&local_fixture)==TROPHY_FILE_SAVED);
     {std::ofstream(pending)<<R"({"unlocked":{"002":"2026-01-01T10:00:00Z","004":"2026-01-01T10:00:00Z"}})";}
     SetEnvironmentVariableW(So5Achievements::JournalEnvironment,journal.c_str());
     SetEnvironmentVariableW(So5Achievements::CatalogEnvironment,nullptr);
@@ -68,7 +71,7 @@ int main(int argc,char** argv) {
     for(int at:{0,4})assert(grayscale[at]==grayscale[at+1]&&grayscale[at+1]==grayscale[at+2]&&grayscale[at+3]==255);
     ImGui::UnregisterUserTexture(color.texture);IM_DELETE(color.texture);
     ImGui::UnregisterUserTexture(gray.texture);IM_DELETE(gray.texture);
-    for(auto key:{L"Achievements",L"PSN order",L"Grade order",L"Hidden achievement",L"Unlocked",L"Locked",L"Achievement unlocked"}) {
+    for(auto key:{L"Achievements",L"PSN order",L"Grade order",L"Hidden achievement",L"Unlocked",L"Locked",L"Achievement unlocked",L"Trophy volume",L"Test sound",L"Legacy (unverified)"}) {
         auto value=ps4rt_localize(languages[language],key);assert(value&&*value);
         if(language)assert(std::wcscmp(value,key));
     }
@@ -139,8 +142,25 @@ int main(int argc,char** argv) {
     }
     initialized=true;SetOpen(true);
     test_gpu_cheat_fixture();
+    std::array<float,9> tab_text_widths{};
+    int focus_fixture_tab=-1;
     const auto frame=[&] {
-        io.DeltaTime=1.0f/60;ImGui::NewFrame();Menu();ImGui::Render();
+        io.DeltaTime=1.0f/60;ImGui::NewFrame();
+        if(focus_fixture_tab>=0) {
+            for(auto* child:GImGui->Windows)if(std::strstr(child->Name,"##cockpit-tabs")) {
+                const auto id=ImHashStr("###cockpit-tab",0,child->GetID(focus_fixture_tab));
+                ImGui::SetFocusID(id,child);
+                GImGui->NavCursorVisible=true;
+                break;
+            }
+        }
+        Menu();
+        const auto labels=CockpitTabLabels();
+        for(size_t i=0;i<labels.size();++i) {
+            assert(labels[i] && *labels[i] && !std::strchr(labels[i],'\n'));
+            tab_text_widths[i]=ImGui::CalcTextSize(labels[i]).x;
+        }
+        ImGui::Render();
         for(auto* texture:ImGui::GetPlatformIO().Textures) {
             if(texture->Status==ImTextureStatus_WantCreate) texture->SetTexID(ImTextureID(reinterpret_cast<uintptr_t>(texture)));
             if(texture->Status==ImTextureStatus_WantCreate || texture->Status==ImTextureStatus_WantUpdates) texture->SetStatus(ImTextureStatus_OK);
@@ -161,6 +181,81 @@ int main(int argc,char** argv) {
         io.DisplaySize=size;
         for(int tab=0;tab<9;++tab) {requested_tab=tab;frame();frame();assert(s.menu_tab==tab);}
     }
+    // Match production UI scaling, exercising the real localized font at HD,
+    // 4K, smaller windows and the narrowest fallback. Confirm the actual child
+    // remains a single row and all full labels fit their buttons without wrapping.
+    for(const auto size:{ImVec2(1920,1080),ImVec2(3840,2160),ImVec2(1280,720),ImVec2(800,600),ImVec2(640,480)}) {
+        io.DisplaySize=size;
+        const float scale=std::max(size.y/1080.0f,.75f);
+        ImGui::GetStyle().ScaleAllSizes(scale/base_scale);
+        ImGui::GetStyle().FontScaleMain=scale;
+        base_scale=scale;
+        for(int tab:{0,5}) {
+            requested_tab=tab;frame();frame();
+            const auto* window=ImGui::FindWindowByName("##so5-cockpit");assert(window);
+            assert(window->Size.x>=std::min(1460*scale,size.x*.96f)-1);
+            assert(window->Size.y>=std::min(960*scale,size.y*.94f)-1);
+            const ImGuiWindow* strip=nullptr;
+            for(const auto* child:GImGui->Windows)
+                if(child->Active&&std::strstr(child->Name,"##cockpit-tabs")) {strip=child;break;}
+            assert(strip);
+            const auto layout=LayoutCockpitTabs(tab_text_widths,strip->Size.x,base_scale);
+            for(size_t i=0;i<tab_text_widths.size();++i)
+                assert(layout.widths[i]>=tab_text_widths[i]+2*layout.padding);
+            assert(strip->ContentSize.y<=std::max(44*scale,ImGui::GetFrameHeight())+2*layout.edge+2*scale);
+            assert(strip->ScrollMax.y<=1.f);
+            if(size.x>=1280) assert(!layout.overflow);
+            if(layout.overflow) {
+                assert(strip->ScrollbarX);
+                float left=layout.edge;
+                for(int id:cockpit_tab_order) {
+                    if(id==tab)break;
+                    left+=layout.widths[id]+layout.gap;
+                }
+                // The selected full button is in the viewport after scrolling.
+                assert(left+2>=strip->Scroll.x);
+                assert(left+layout.widths[tab]<=strip->Scroll.x+strip->InnerRect.GetWidth()+2);
+            } else assert(strip->ScrollMax.x<=1.f);
+            assert(s.menu_tab==tab);
+        }
+        // Give the real middle tab keyboard/gamepad focus and measure the
+        // actual cursor outline's draw-list geometry against both adjacent boxes.
+        constexpr int focused_tab=6;
+        requested_tab=focused_tab;frame();frame();
+        focus_fixture_tab=focused_tab;frame();focus_fixture_tab=-1;
+        ImGuiWindow* focused_strip=nullptr;
+        for(auto* child:GImGui->Windows)
+            if(child->Active&&std::strstr(child->Name,"##cockpit-tabs")) {focused_strip=child;break;}
+        assert(focused_strip);
+        const auto focused_layout=LayoutCockpitTabs(tab_text_widths,focused_strip->Size.x,base_scale);
+        const auto nav_col=ImGui::GetColorU32(ImGuiCol_NavCursor);
+        float outline_left=FLT_MAX,outline_right=-FLT_MAX,outline_top=FLT_MAX,outline_bottom=-FLT_MAX;
+        unsigned outline_vertices=0;
+        for(const auto& v:focused_strip->DrawList->VtxBuffer)if(v.col==nav_col) {
+            outline_left=std::min(outline_left,v.pos.x);outline_right=std::max(outline_right,v.pos.x);
+            outline_top=std::min(outline_top,v.pos.y);outline_bottom=std::max(outline_bottom,v.pos.y);
+            ++outline_vertices;
+        }
+        float focused_left=focused_strip->Pos.x-focused_strip->Scroll.x+focused_layout.edge;
+        for(int id:cockpit_tab_order) {
+            if(id==focused_tab)break;
+            focused_left+=focused_layout.widths[id]+focused_layout.gap;
+        }
+        assert(outline_vertices>0);
+        if(!(outline_left>=focused_left-focused_layout.gap*.5f-2*scale && outline_right<=focused_left+focused_layout.widths[focused_tab]+focused_layout.gap*.5f+2*scale))
+            std::fprintf(stderr,"focus geometry: %.0fx%.0f actual %.2f..%.2f expected %.2f..%.2f (gap %.2f strip %.2f scroll %.2f vertices %u NavID %08x expected %08x)\n",
+                size.x,size.y,outline_left,outline_right,focused_left,focused_left+focused_layout.widths[focused_tab],focused_layout.gap,focused_strip->Pos.x,focused_strip->Scroll.x,outline_vertices,
+                unsigned(GImGui->NavId),unsigned(ImHashStr("###cockpit-tab",0,focused_strip->GetID(focused_tab))));
+
+        // Keep the focus outline clear of both adjacent frames even allowing
+        // fractional-pixel rounding of the measured button positions.
+        assert(outline_left>=focused_left-focused_layout.gap*.5f-2*scale);
+        assert(outline_right<=focused_left+focused_layout.widths[focused_tab]+focused_layout.gap*.5f+2*scale);
+        assert(outline_top>=focused_strip->InnerClipRect.Min.y-1 && outline_bottom<=focused_strip->InnerClipRect.Max.y+1);
+    }
+    ImGui::GetStyle().ScaleAllSizes(1.0f/base_scale);
+    ImGui::GetStyle().FontScaleMain=1.0f;
+    base_scale=1.0f;
     const wchar_t* wide_notice=L"Experimental ultrawide: restart the game to change aspect ratio. HUD and movies keep their original proportions.";
     if(language) assert(std::wcscmp(ps4rt_localize(languages[language],wide_notice),wide_notice));
     for(const auto size:{ImVec2(1600,450),ImVec2(1600,686)}) {
@@ -277,6 +372,53 @@ int main(int argc,char** argv) {
             io.AddKeyEvent(ImGuiKey_GamepadDpadLeft,true);switch_frame();switch_frame();assert(position==next);
             io.AddKeyEvent(ImGuiKey_GamepadDpadLeft,false);switch_frame();
         }
+    }
+    // Developer-only synthetic completion state: the real journal read and
+    // qualification recognize the isolated protected fixture, while an
+    // identical 41/41 legacy count remains unqualified. Never player data.
+    SetOpen(true);
+    io.DisplaySize=ImVec2(1920,1080);
+    ImGui::GetStyle().ScaleAllSizes(1.0f/base_scale);
+    ImGui::GetStyle().FontScaleMain=1.0f;base_scale=1.0f;
+    const auto completion_vertices=[] {
+        unsigned count=0;
+        for(const auto* list:ImGui::GetDrawData()->CmdLists)
+            for(const auto& vertex:list->VtxBuffer)count+=vertex.col==IM_COL32(255,243,175,255);
+        return count;
+    };
+    TrophyJournal unqualified_fixture{};
+    for(int id=0;id<41;++id)std::memcpy(unqualified_fixture.legacy[id],"2026-12-31T23:00:00Z",21);
+    assert(trophy_journal_publish(journal.c_str(),&unqualified_fixture)==TROPHY_FILE_SAVED);
+    auto& completed_state=TrophyState(true);
+    requested_tab=8;frame();frame();
+    assert(completed_state.Total()==41 && !TrophyAllQualified() && completion_vertices()==0);
+    TrophyJournal qualified_fixture{};
+    for(int id=1;id<=40;++id)std::memcpy(id<=20?qualified_fixture.natural[id]:qualified_fixture.authorized[id],"2026-12-31T23:00:00Z",21);
+    assert(trophy_journal_publish(journal.c_str(),&qualified_fixture)==TROPHY_FILE_SAVED);
+    TrophyState(true);
+    for(const auto size:{ImVec2(640,480),ImVec2(1920,1080)}) {
+        io.DisplaySize=size;
+        const float scale=std::max(size.y/1080.0f,.75f);
+        ImGui::GetStyle().ScaleAllSizes(scale/base_scale);
+        ImGui::GetStyle().FontScaleMain=scale;base_scale=scale;
+        frame();frame();
+        assert(completed_state.Total()==41 && TrophyAllQualified() && completion_vertices()>20 && completion_vertices()<=80);
+        float left=FLT_MAX,right=-FLT_MAX;
+        for(const auto* list:ImGui::GetDrawData()->CmdLists)
+            for(const auto& v:list->VtxBuffer)if(v.col==IM_COL32(255,243,175,255)) {
+                left=std::min(left,v.pos.x);right=std::max(right,v.pos.x);
+            }
+        const ImGuiWindow* controls=nullptr;
+        for(const auto* child:GImGui->Windows)
+            if(child->Active&&std::strstr(child->Name,"##live-controls")) {controls=child;break;}
+        assert(controls);
+        assert(left>controls->InnerRect.GetCenter().x);
+        assert(right<=controls->InnerRect.Max.x-4*scale && right>=controls->InnerRect.Max.x-42*scale);
+    }
+    if(argc>2) {
+        focus_fixture_tab=8;frame();focus_fixture_tab=-1;
+        CaptureMenuDrawData(std::string(argv[2])+"-good-job-ingame-text.bmp");
+        std::printf("Completion text: %s (%u glyph vertices)\n",completion_bold_font?"native bold font":"bold fallback",completion_vertices());
     }
     ImGui::DestroyContext();initialized=false;
     std::filesystem::remove(config);

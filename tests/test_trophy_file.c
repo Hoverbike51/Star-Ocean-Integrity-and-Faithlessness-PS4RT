@@ -101,6 +101,91 @@ int main(void) {
     assert(!strcmp(effective[1],portable[1]) && !strcmp(effective[2],granted[2]));
     assert(!trophy_local_state(genuine,granted,effective) && !effective[0][0] && !effective[1][0]);
     assert(DeleteFileW(path));
+
+    /* Unified protected journal and non-authoritative legacy migration. */
+    wchar_t protected_path[MAX_PATH+64],backup_path[MAX_PATH+96],marker_path[MAX_PATH+96];
+    swprintf(protected_path,MAX_PATH+64,L"%ls\\unlocked.json",directory);
+    swprintf(backup_path,MAX_PATH+96,L"%ls.legacy.bak",protected_path);
+    swprintf(marker_path,MAX_PATH+96,L"%ls.protected",protected_path);
+    const char* old="{\"unlocked\":{\"000\":\"2025-01-01T10:00:00Z\",\"001\":\"2025-01-01T10:00:00Z\"}}";
+    put(protected_path,old);
+    TrophyJournal journal;int protected_format=-1;
+    assert(trophy_journal_read(protected_path,&journal,&protected_format)==TROPHY_FILE_UNCHANGED&&!protected_format);
+    assert(journal.legacy[0][0]&&journal.legacy[1][0]&&!journal.natural[1][0]&&!journal.authorized[1][0]);
+    assert(!trophy_journal_qualified(&journal,effective,1)&&effective[0][0]&&!trophy_journal_all_natural(&journal));
+    memset(genuine,0,sizeof(genuine));memset(granted,0,sizeof(granted));memset(portable,0,sizeof(portable));
+    strcpy(genuine[7],"2026-11-05T20:00:00Z");
+    strcpy(granted[3],"2026-11-05T20:00:00Z");
+    strcpy(portable[2],"2025-01-01T10:00:00Z");
+    /* An interrupted previous attempt with exact backup is safe to resume. */
+    assert(trophy_journal_backup(protected_path,backup_path));
+    assert(trophy_journal_update(protected_path,genuine,granted,portable,NULL,1)==TROPHY_FILE_SAVED);
+    assert(trophy_journal_read(protected_path,&journal,&protected_format)==TROPHY_FILE_UNCHANGED&&protected_format);
+    assert(journal.natural[7][0]&&journal.authorized[3][0]&&journal.legacy[0][0]&&journal.legacy[1][0]&&journal.legacy[2][0]);
+    assert(!journal.natural[1][0]&&!journal.authorized[2][0]&&journal.legacy_grants_migrated);
+    assert(read_body(backup_path,after,sizeof(after))==strlen(old)&&!strcmp(after,old));
+    assert(GetFileAttributesW(marker_path)!=INVALID_FILE_ATTRIBUTES);
+    char encrypted[SO5_TROPHY_JOURNAL_MAX+1],damaged[SO5_TROPHY_JOURNAL_MAX+1];
+    size_t encrypted_n=read_body(protected_path,encrypted,sizeof(encrypted));
+    assert(encrypted_n>strlen(old)&&strstr(encrypted,"so5-unlocked-protected")&&!strstr(encrypted,"2026-11-05T20:00:00Z"));
+    memcpy(damaged,encrypted,encrypted_n+1);
+    /* Change a character well inside the protected payload; integrity fails. */
+    damaged[encrypted_n/2]=damaged[encrypted_n/2]=='A'?'B':'A';put(protected_path,damaged);
+    assert(trophy_journal_read(protected_path,&journal,NULL)==TROPHY_FILE_INVALID);
+    assert(trophy_journal_update(protected_path,genuine,granted,portable,NULL,1)==TROPHY_FILE_INVALID);
+    assert(read_body(protected_path,encrypted,sizeof(encrypted))==encrypted_n&&!strcmp(encrypted,damaged));
+    damaged[encrypted_n/2]=damaged[encrypted_n/2]=='A'?'B':'A';
+    /* Save a separate verified copy before subsequent corruption trials. */
+    put(protected_path,old);
+    assert(trophy_journal_read(protected_path,&journal,NULL)==TROPHY_FILE_INVALID);
+    assert(trophy_journal_update(protected_path,genuine,granted,portable,NULL,1)==TROPHY_FILE_INVALID);
+    assert(read_body(protected_path,after,sizeof(after))==strlen(old)&&!strcmp(after,old));
+    /* Recreate the isolated fixture from its known valid backup and inputs;
+       never remove this marker in real migration code. */
+    assert(DeleteFileW(marker_path));
+    assert(trophy_journal_update(protected_path,genuine,granted,portable,NULL,1)==TROPHY_FILE_SAVED);
+    assert(trophy_journal_read(protected_path,&journal,NULL)==TROPHY_FILE_UNCHANGED);
+    strcpy(portable[4],"2025-01-01T10:00:00Z");
+    assert(trophy_journal_update(protected_path,NULL,NULL,portable,NULL,1)==TROPHY_FILE_UNCHANGED);
+    assert(trophy_journal_read(protected_path,&journal,NULL)==TROPHY_FILE_UNCHANGED&&!journal.legacy[4][0]);
+    memset(remove,0,sizeof(remove));remove[1]=remove[2]=remove[3]=remove[7]=remove[0]=1;
+    assert(trophy_journal_update(protected_path,NULL,NULL,NULL,remove,0)==TROPHY_FILE_SAVED);
+    assert(trophy_journal_read(protected_path,&journal,NULL)==TROPHY_FILE_UNCHANGED);
+    assert(!journal.natural[7][0]&&!journal.authorized[3][0]&&!journal.legacy[1][0]&&!journal.legacy[0][0]);
+    assert(trophy_journal_update(protected_path,NULL,NULL,portable,NULL,1)==TROPHY_FILE_UNCHANGED);
+    assert(trophy_journal_update(protected_path,genuine,NULL,NULL,NULL,0)==TROPHY_FILE_SAVED);
+    assert(trophy_journal_read(protected_path,&journal,NULL)==TROPHY_FILE_UNCHANGED&&journal.natural[7][0]);
+    memset(&journal,0,sizeof(journal));
+    for(unsigned id=1;id<=40;++id)strcpy(journal.legacy[id],"2025-01-01T10:00:00Z");
+    assert(!trophy_journal_qualified(&journal,effective,0)&&!effective[0][0]&&!trophy_journal_all_natural(&journal));
+    for(unsigned id=1;id<=40;++id)strcpy(id%2?journal.natural[id]:journal.authorized[id],"2026-11-05T20:00:00Z");
+    assert(trophy_journal_qualified(&journal,effective,0)&&effective[0][0]&&!trophy_journal_all_natural(&journal));
+    for(unsigned id=1;id<=40;++id)strcpy(journal.natural[id],"2026-11-05T20:00:00Z");
+    assert(trophy_journal_all_natural(&journal)&&trophy_journal_qualified(&journal,effective,0));
+    assert(DeleteFileW(protected_path)&&DeleteFileW(marker_path)&&DeleteFileW(backup_path));
+
+    /* Pending rename: no loss, no overwrite of historical backup, idempotent. */
+    wchar_t oldPending[MAX_PATH+96],newPending[MAX_PATH+96],pendingBackup[MAX_PATH+96],alternateBackup[MAX_PATH+96];
+    swprintf(oldPending,MAX_PATH+96,L"%ls\\pending-grants.json",directory);
+    swprintf(newPending,MAX_PATH+96,L"%ls\\pending-trophy.json",directory);
+    swprintf(pendingBackup,MAX_PATH+96,L"%ls\\pending-grants.json.legacy.bak",directory);
+    swprintf(alternateBackup,MAX_PATH+96,L"%ls\\pending-grants.json.legacy-2.bak",directory);
+    const char* oldQueue="{\"unlocked\":{\"003\":\"2025-01-01T10:00:00Z\"}}";
+    const char* newQueue="{\"unlocked\":{\"007\":\"2026-01-01T10:00:00Z\"}}";
+    put(oldPending,oldQueue);put(newPending,newQueue);
+    assert(trophy_pending_migrate(oldPending,newPending,pendingBackup));
+    assert(GetFileAttributesW(oldPending)==INVALID_FILE_ATTRIBUTES);
+    assert(trophy_file_read(newPending,saved)==TROPHY_FILE_UNCHANGED&&saved[3][0]&&saved[7][0]);
+    assert(read_body(pendingBackup,after,sizeof(after))==strlen(oldQueue)&&!strcmp(after,oldQueue));
+    assert(trophy_pending_migrate(oldPending,newPending,pendingBackup));
+    const char* restoredQueue="{\"unlocked\":{\"009\":\"2026-01-01T10:00:00Z\"}}";
+    put(oldPending,restoredQueue);
+    assert(!trophy_pending_migrate(oldPending,newPending,pendingBackup));
+    assert(read_body(oldPending,after,sizeof(after))==strlen(restoredQueue)&&!strcmp(after,restoredQueue));
+    assert(trophy_pending_migrate(oldPending,newPending,alternateBackup));
+    assert(trophy_file_read(newPending,saved)==TROPHY_FILE_UNCHANGED&&saved[3][0]&&saved[7][0]&&saved[9][0]);
+    assert(read_body(pendingBackup,after,sizeof(after))==strlen(oldQueue)&&!strcmp(after,oldQueue));
+    assert(DeleteFileW(newPending)&&DeleteFileW(pendingBackup)&&DeleteFileW(alternateBackup));
     /* All temporary and lock files must have been removed. */
     assert(RemoveDirectoryW(directory));
     assert(SetEnvironmentVariableW(L"PS4RT_TROPHY_FILE",NULL));

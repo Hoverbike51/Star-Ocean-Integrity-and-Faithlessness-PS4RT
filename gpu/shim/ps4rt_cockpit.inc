@@ -624,11 +624,94 @@ void CockpitPerformance() {
     ImGui::EndDisabled();
 }
 
+// Size each tab from the current font's real localized label width. The strip
+// keeps a single row even in a tiny window: reduced padding first, horizontal
+// scrolling second, never split words or reduce font readability.
+constexpr std::array<int,9> cockpit_tab_order{0,1,2,6,7,3,4,8,5};
+std::array<const char*,9> CockpitTabLabels() {
+    return {Tr(L"Display",L"Affichage"),Tr(L"Image",L"Image"),Tr(L"Cheats",L"Triches"),
+        Tr(L"Smoothness",L"Fluidité"),Tr(L"Controller",L"Manette"),Tr(L"Performance",L"Performances"),
+        Tr(L"Tweaks",L"Ajustements"),Tr(L"Mods",L"Mods"),Tr(L"Achievements",L"Succès")};
+}
+struct CockpitTabLayout {
+    std::array<float,9> widths{};
+    float gap{},padding{},edge{},total{};
+    bool overflow{};
+};
+CockpitTabLayout LayoutCockpitTabs(const std::array<float,9>& text_widths,float available,float scale) {
+    CockpitTabLayout layout;
+    // Space for both neighboring borders and the expanded keyboard/gamepad focus outline.
+    layout.gap=16*scale;
+    layout.edge=8*scale;
+    // Keep a small pixel allowance for fractional centers/raster coordinates.
+    const float usable=std::max(1.0f,available-2*layout.edge-2*scale);
+    float text_total=0;
+    for(float width:text_widths) text_total+=std::ceil(width)+2*scale;
+    const float gaps=layout.gap*float(text_widths.size()-1);
+    layout.padding=std::clamp((usable-text_total-gaps)/(2*text_widths.size()),3*scale,9*scale);
+    layout.total=gaps;
+    for(size_t i=0;i<text_widths.size();++i) {
+        layout.widths[i]=std::ceil(text_widths[i])+2*layout.padding+2*scale;
+        layout.total+=layout.widths[i];
+    }
+    layout.overflow=layout.total>usable;
+    if(!layout.overflow) {
+        const float extra=(usable-layout.total)/text_widths.size();
+        for(float& width:layout.widths) width+=extra;
+        layout.total=usable;
+    }
+    layout.total+=2*layout.edge;
+    return layout;
+}
+
+void CockpitTabs(bool scroll_to_selected) {
+    auto& s=Ps4RtSettings::Get();
+    const auto labels=CockpitTabLabels();
+    std::array<float,9> widths{};
+    for(size_t i=0;i<labels.size();++i) widths[i]=ImGui::CalcTextSize(labels[i]).x;
+    const float available=ImGui::GetContentRegionAvail().x;
+    const auto layout=LayoutCockpitTabs(widths,available,base_scale);
+    // Keep the selected tab visible after a resolution change as well as Q/E
+    // and L1/R1 navigation; do not fight deliberate manual scrollbar movement.
+    static float previous_available=-1.f,previous_total=-1.f;
+    scroll_to_selected=scroll_to_selected || std::abs(previous_available-available)>1.f ||
+        std::abs(previous_total-layout.total)>1.f;
+    previous_available=available;previous_total=layout.total;
+    const auto& style=ImGui::GetStyle();
+    const float tab_height=std::max(44*base_scale,ImGui::GetFrameHeight());
+    const float row_height=tab_height+2*layout.edge+2*base_scale+(layout.overflow?style.ScrollbarSize+style.ItemSpacing.y:0);
+    ImGui::SetNextWindowContentSize(ImVec2(layout.total,tab_height+2*layout.edge));
+    // Explicit no-padding child ensures measured widths equal button contents.
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(0,0));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(layout.padding,style.FramePadding.y));
+    const auto flags=layout.overflow?
+        ImGuiWindowFlags_HorizontalScrollbar|ImGuiWindowFlags_AlwaysHorizontalScrollbar:ImGuiWindowFlags_NoScrollbar;
+    if(ImGui::BeginChild("##cockpit-tabs",ImVec2(0,row_height),ImGuiChildFlags_None,flags)) {
+        // Reserve edges vertically and horizontally for the focus outline,
+        // including the first/last button in the scrollable strip.
+        ImGui::SetCursorPos({ImGui::GetCursorPosX()+layout.edge,ImGui::GetCursorPosY()+layout.edge});
+        bool first=true;
+        for(int tab:cockpit_tab_order) {
+            if(!first) ImGui::SameLine(0,layout.gap);
+            first=false;
+            ImGui::PushStyleColor(ImGuiCol_Button,s.menu_tab==tab?ImVec4(.07f,.22f,.29f,1):ImVec4(.03f,.10f,.15f,1));
+            ImGui::PushStyleColor(ImGuiCol_Text,s.menu_tab==tab?ImVec4(.35f,.88f,1,1):ImVec4(.68f,.80f,.87f,1));
+            const auto label=std::string(labels[tab])+"###cockpit-tab";
+            ImGui::PushID(tab);
+            if(ImGui::Button(label.c_str(),ImVec2(layout.widths[tab],tab_height))) {s.menu_tab=tab;dirty=true;}
+            if(layout.overflow && scroll_to_selected && s.menu_tab==tab) ImGui::SetScrollHereX(.5f);
+            ImGui::PopID();ImGui::PopStyleColor(2);
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+}
+
 void CockpitMenu() {
     auto& s=Ps4RtSettings::Get();
     const auto* viewport=ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x+viewport->WorkSize.x*.5f,viewport->WorkPos.y+viewport->WorkSize.y*.5f),ImGuiCond_Always,ImVec2(.5f,.5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(1080.0f*base_scale,viewport->WorkSize.x*.9f),std::min(790.0f*base_scale,viewport->WorkSize.y*.86f)),ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(std::min(1460.0f*base_scale,viewport->WorkSize.x*.96f),std::min(960.0f*base_scale,viewport->WorkSize.y*.94f)),ImGuiCond_Always);
     if(!ImGui::Begin("##so5-cockpit",nullptr,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoMove)) {ImGui::End();return;}
     bool keep_open=true;
     if(menu_logo_texture) {
@@ -645,7 +728,7 @@ void CockpitMenu() {
     if(ImGui::Button("×##close",ImVec2(ImGui::GetFrameHeight(),ImGui::GetFrameHeight()))) keep_open=false;
     ImGui::Separator();
     // Keep saved IDs stable; Mods follows Tweaks in the display order.
-    constexpr int order[]={0,1,2,6,7,3,4,8,5};
+    constexpr auto& order=cockpit_tab_order;
     constexpr int count=std::size(order);
     if(!ImGui::GetIO().WantTextInput && !cockpit_exit_confirmation) {
         const int step=ImGui::IsKeyPressed(ImGuiKey_GamepadR1,false)||ImGui::IsKeyPressed(ImGuiKey_E,false)?1:
@@ -657,32 +740,9 @@ void CockpitMenu() {
         }
     }
     const float footer=ImGui::GetTextLineHeightWithSpacing()*2+ImGui::GetFrameHeightWithSpacing();
-    const char* tabs[]={Tr(L"Display",L"Affichage"),Tr(L"Image",L"Image"),Tr(L"Cheats",L"Triches"),Tr(L"Smoothness",L"Fluidité"),Tr(L"Controller",L"Manette"),Tr(L"Performance",L"Performances"),Tr(L"Tweaks",L"Ajustements"),"Mods",Tr(L"Achievements",L"Succ\u00e8s")};
-    if(requested_tab>=0) {s.menu_tab=std::clamp(requested_tab,0,count-1);requested_tab=-1;dirty=true;}
-    const float tabs_width=ImGui::GetContentRegionAvail().x;
-    const int columns=tabs_width>=1050*base_scale?count:tabs_width>=610*base_scale?5:3;
-    if(ImGui::BeginTable("##cockpit-tabs",columns,ImGuiTableFlags_SizingStretchSame)) {
-        for(int tab:order) {
-            ImGui::TableNextColumn();
-            ImGui::PushStyleColor(ImGuiCol_Button,s.menu_tab==tab?ImVec4(.07f,.22f,.29f,1):ImVec4(.03f,.10f,.15f,1));
-            ImGui::PushStyleColor(ImGuiCol_Text,s.menu_tab==tab?ImVec4(.35f,.88f,1,1):ImVec4(.68f,.80f,.87f,1));
-            auto label=std::string(tabs[tab]);
-            const float text_width=ImGui::CalcTextSize(label.c_str()).x;
-            if(text_width>ImGui::GetContentRegionAvail().x-ImGui::GetStyle().FramePadding.x*2) {
-                size_t split=0;
-                for(size_t at=1;at<label.size();++at) {
-                    if((static_cast<unsigned char>(label[at])&0xc0)==0x80) continue;
-                    if(ImGui::CalcTextSize(label.c_str(),label.c_str()+at).x>=text_width*.5f) {split=at;break;}
-                }
-                if(split) label.insert(split,"\n");
-            }
-            label+="###cockpit-tab";
-            ImGui::PushID(tab);
-            if(ImGui::Button(label.c_str(),ImVec2(-FLT_MIN,56*base_scale))) {s.menu_tab=tab;dirty=true;}
-            ImGui::PopID();ImGui::PopStyleColor(2);
-        }
-        ImGui::EndTable();
-    }
+    const bool scroll_to_selected=requested_tab>=0;
+    if(scroll_to_selected) {s.menu_tab=std::clamp(requested_tab,0,count-1);requested_tab=-1;dirty=true;}
+    CockpitTabs(scroll_to_selected);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(12*base_scale,10*base_scale));
     ImGui::PushID(s.menu_tab.load());
     if(ImGui::BeginChild("##live-controls",ImVec2(0,-footer))) {

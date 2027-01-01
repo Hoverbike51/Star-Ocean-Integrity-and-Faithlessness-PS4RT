@@ -179,7 +179,7 @@ int main() {
     write(invalid,"{\"unlocked\":{\"005\":\"2022-01-02T03:04:05Z\"}}");
     assert(Import(invalid,title,Game,catalog,{},imported,true)==Result::Invalid);
     assert(ImportLegacyJournal(invalid,title,Game,catalog,{},imported,true)==Result::Saved);
-    assert(std::string_view(imported.game[5].data())==Early&&bytes(actual)==genuineBytes);
+    assert(std::string_view(imported.legacy[5].data())==Early&&bytes(actual)==genuineBytes);
 
     // Authoritative store can survive a blocked cache publish. Caller must not
     // expose cache while SavedNeedsSync; once available, rederive without loss.

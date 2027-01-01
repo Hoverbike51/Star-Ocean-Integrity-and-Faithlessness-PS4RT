@@ -27,10 +27,10 @@ fs::file_time_type achievement_portable_stamp=fs::file_time_type::min();
 So5Achievements::Catalog achievement_english{};
 So5AchievementManual::Identity achievement_identity{};
 bool achievement_identity_ready=false;
-bool achievement_binding_ready=false;
-std::filesystem::path achievement_checked_grant;
-fs::file_time_type achievement_checked_grant_stamp=fs::file_time_type::min();
-std::wstring achievement_grant_popup;
+bool achievement_all_natural=false;
+std::array<bool,So5Achievements::Limit> achievement_legacy_unverified{};
+fs::file_time_type achievement_catalog_mirror_stamp=fs::file_time_type::min();
+fs::file_time_type achievement_journal_mirror_stamp=fs::file_time_type::min();
 fs::file_time_type achievement_manual_stamp=fs::file_time_type::min();
 bool achievement_edit_mode=false;
 std::array<bool,So5Achievements::Limit> achievement_selected{};
@@ -158,60 +158,100 @@ void invalidate_achievement_rows(HWND window,const char (&current)[So5Achievemen
     if (status!=app.trophy_read_status) invalidate_band(kHeaderHeight+26+127-scroll,kHeaderHeight+26+156-scroll);
 }
 
-// Host-local state is layered; gameplay and signed owner grants alone qualify for Platinum.
-fs::path achievement_granted_file(const fs::path& directory) {return directory/L"granted.json";}
-fs::path achievement_pending_file(const fs::path& directory) {return directory/L"pending-grants.json";}
-std::string achievement_binding_text() {
-    return achievement_identity.installation_key+"/"+achievement_identity.build_revision+"/"+
-        std::string(app.detected_title_id.begin(),app.detected_title_id.end());
+// Host-local progress preserves provenance; historical plaintext claims are not verified acquisitions.
+fs::path achievement_legacy_granted_file(const fs::path& directory) {return directory/L"granted.json";}
+fs::path achievement_pending_file(const fs::path& directory) {return directory/L"pending-trophy.json";}
+fs::path achievement_journal_file(const fs::path& directory) {return directory/So5Achievements::JournalName;}
+bool achievement_archive_legacy(const fs::path& source) {
+    auto backup=fs::path(source.wstring()+L".legacy.bak");
+    if(trophy_journal_archive(source.c_str(),backup.c_str()))return true;
+    // A previous migration backup is never overwritten, even if a stale
+    // sidecar is restored with different bytes.
+    backup=fs::path(source.wstring()+L".legacy-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L".bak");
+    return trophy_journal_archive(source.c_str(),backup.c_str())!=0;
 }
-void achievement_import_grant() {
-    if(app.busy || app.game_running || !achievement_identity_ready || !achievement_binding_ready || !app.game_verified)return;
-    const auto directory=achievement_directory();
-    const auto supplied=app.root/L"out"/app.detected_title_id/L"user/achievements"/app.detected_title_id/L"trophy.dat";
-    const auto stamp=achievement_source_time(supplied);
-    if(supplied==achievement_checked_grant && stamp==achievement_checked_grant_stamp)return;
-    achievement_checked_grant=supplied;achievement_checked_grant_stamp=stamp;
-    if(stamp==fs::file_time_type::min() || sizeof(kSo5GrantOwnerPublicKey)!=So5TrophyGrant::PublicKeySize)return;
-    const std::string game(app.detected_title_id.begin(),app.detected_title_id.end());
-    const auto ids=So5TrophyGrant::ReadAndVerify(supplied,std::span<const unsigned char>(kSo5GrantOwnerPublicKey),achievement_identity.installation_key,game);
-    if(!ids)return;
-    char genuine[128][21]{},granted[128][21]{},before[128][21]{},after[128][21]{},incoming[128][21]{},pending[128][21]{};
-    if(trophy_file_read((directory/So5Achievements::JournalName).c_str(),genuine)>=TROPHY_FILE_BUSY ||
-       trophy_file_read(achievement_granted_file(directory).c_str(),granted)>=TROPHY_FILE_BUSY)return;
-    const bool was_complete=trophy_local_state(genuine,granted,before)!=0;
-    std::array<char,21> now{};if(!So5AchievementManual::TimestampNow(now))return;
-    std::wstring names;unsigned added=0;
-    for(int id:*ids)if(id>0 && id<=40 && !before[id][0]) {
-        std::memcpy(incoming[id],now.data(),21);std::memcpy(pending[id],now.data(),21);std::memcpy(granted[id],now.data(),21);
-        ++added;if(added<=5)names+=L"\n• "+from_utf8(app.trophy_catalog[id]->name.data(),int(app.trophy_catalog[id]->name.size()));
-    }
-    if(!added)return;
-    if(trophy_local_state(genuine,granted,after) && !was_complete){
-        std::memcpy(incoming[0],now.data(),21);std::memcpy(pending[0],now.data(),21);++added;
-    }
-    // Queue first so a crash cannot silently drop a newly imported notification. The game
-    // only consumes queue entries whose granted/earned state actually exists.
-    const auto q=trophy_file_merge(achievement_pending_file(directory).c_str(),pending);
-    if(q!=TROPHY_FILE_SAVED && q!=TROPHY_FILE_UNCHANGED){achievement_checked_grant.clear();return;}
-    const auto applied=trophy_file_merge(achievement_granted_file(directory).c_str(),incoming);
-    if(applied!=TROPHY_FILE_SAVED && applied!=TROPHY_FILE_UNCHANGED){achievement_checked_grant.clear();return;}
-    achievement_grant_popup=std::to_wstring(added)+loc(L" succès débloqués localement.",L" achievements unlocked locally.")+names;
-    if(added>5)achievement_grant_popup+=L"\n…";
+bool achievement_migrate_pending(const fs::path& directory) {
+    const auto old=directory/L"pending-grants.json",dest=achievement_pending_file(directory);
+    const auto backup=fs::path(old.wstring()+L".legacy.bak");
+    if(trophy_pending_migrate(old.c_str(),dest.c_str(),backup.c_str()))return true;
+    const auto alternate=fs::path(old.wstring()+L".legacy-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L".bak");
+    return trophy_pending_migrate(old.c_str(),dest.c_str(),alternate.c_str())!=0;
 }
-void achievement_show_grant_popup() {
-    if(!achievement_grant_popup.empty() && app.window && !app.modal_visible && !app.quick_launch) {
-        show_modal(loc(L"Succès débloqués",L"Achievements unlocked"),achievement_grant_popup,L"OK");
-        achievement_grant_popup.clear();
+struct AchievementRepairStamp {
+    fs::path directory;
+    fs::file_time_type journal{},legacy{},pending{},catalog{};
+    bool identityReady=false;
+    bool operator==(const AchievementRepairStamp&) const=default;
+};
+std::optional<AchievementRepairStamp> achievement_last_repair;
+AchievementRepairStamp achievement_repair_stamp(const fs::path& directory) {
+    return {directory,achievement_source_time(achievement_journal_file(directory)),
+        achievement_source_time(achievement_legacy_granted_file(directory)),
+        achievement_source_time(directory/L"pending-grants.json"),
+        achievement_source_time(So5AchievementManual::Path(directory)),
+        achievement_identity_ready};
+}
+fs::path achievement_journal_cached_path;
+fs::file_time_type achievement_journal_cached_stamp=fs::file_time_type::min();
+TrophyJournal achievement_journal_cached{};
+TrophyFileResult achievement_journal_cached_status=TROPHY_FILE_SKIPPED;
+TrophyFileResult achievement_read_journal(const fs::path& path,TrophyJournal& out) {
+    const auto stamp=achievement_source_time(path);
+    if(path!=achievement_journal_cached_path||stamp!=achievement_journal_cached_stamp||
+       achievement_journal_cached_status>=TROPHY_FILE_BUSY) {
+        achievement_journal_cached_status=trophy_journal_read(path.c_str(),&achievement_journal_cached,nullptr);
+        achievement_journal_cached_path=path;achievement_journal_cached_stamp=stamp;
     }
+    out=achievement_journal_cached;return achievement_journal_cached_status;
+}
+bool achievement_repair_journal(const fs::path& directory) {
+    if(app.game_running)return true;
+    const auto inputStamp=achievement_repair_stamp(directory);
+    if(achievement_last_repair && *achievement_last_repair==inputStamp)return true;
+    if(!achievement_migrate_pending(directory))return false;
+    const auto path=So5AchievementManual::Path(directory),journalPath=achievement_journal_file(directory);
+    TrophyJournal journal{};
+    const auto priorStatus=trophy_journal_read(journalPath.c_str(),&journal,nullptr);
+    if(priorStatus>=TROPHY_FILE_BUSY)return false;
+    const auto oldGrant=achievement_legacy_granted_file(directory);
+    char legacy[128][21]{};
+    const auto legacyStatus=trophy_file_read(oldGrant.c_str(),legacy);
+    if(legacyStatus>=TROPHY_FILE_BUSY)return false;
+    const bool migrated=priorStatus!=TROPHY_FILE_SKIPPED||legacyStatus!=TROPHY_FILE_SKIPPED;
+    // A genuinely empty/unprepared profile must not create progress files or
+    // attempt an exclusive lock in a not-yet-created title directory.
+    const auto wrote=!migrated?TROPHY_FILE_UNCHANGED:
+        trophy_journal_update(journalPath.c_str(),nullptr,nullptr,
+            legacyStatus==TROPHY_FILE_UNCHANGED?legacy:nullptr,nullptr,migrated);
+    if(wrote>=TROPHY_FILE_BUSY)return false;
+    int protectedFormat=0;
+    const auto verified=trophy_journal_read(journalPath.c_str(),&journal,&protectedFormat);
+    if(verified>=TROPHY_FILE_BUSY)return false;
+    if(legacyStatus!=TROPHY_FILE_SKIPPED) {
+        if(!protectedFormat||!journal.legacy_grants_migrated||!achievement_archive_legacy(oldGrant))return false;
+    }
+    const auto mirrorStamp=achievement_source_time(path),journalStamp=achievement_source_time(journalPath);
+    if(achievement_identity_ready && (achievement_catalog_mirror_stamp!=mirrorStamp||achievement_journal_mirror_stamp!=journalStamp)) {
+        using MR=So5AchievementManual::Result;
+        const auto mirror=So5AchievementManual::SyncProgressMirror(path,achievement_english,journal);
+        if(mirror!=MR::Saved&&mirror!=MR::Unchanged)return false;
+        achievement_catalog_mirror_stamp=achievement_manual_stamp=achievement_source_time(path);
+        achievement_journal_mirror_stamp=journalStamp;
+    }
+    achievement_last_repair=achievement_repair_stamp(directory);
+    achievement_journal_cached_path.clear();
+    return true;
 }
 bool refresh_achievement_journal(HWND window=nullptr) {
-    char current[So5Achievements::Limit][21]{},genuine[128][21]{},granted[128][21]{};
+    char current[So5Achievements::Limit][21]{};
+    TrophyJournal journal{};
     const auto directory=achievement_directory();
-    const auto status=directory.empty()?TROPHY_FILE_SKIPPED:
-        trophy_file_read((directory/So5Achievements::JournalName).c_str(),genuine);
+    auto status=directory.empty()?TROPHY_FILE_SKIPPED:achievement_read_journal(achievement_journal_file(directory),journal);
     const auto previous_provenance=achievement_provenance;
+    const auto previous_legacy=achievement_legacy_unverified;
+    const bool previous_natural=achievement_all_natural;
     achievement_provenance.fill(So5AchievementPortable::Provenance::None);
+    achievement_legacy_unverified.fill(false);achievement_all_natural=false;
     if(!directory.empty() && app.trophy_has_catalog) {
         const auto manual_path=So5AchievementManual::Path(directory);
         const auto stamp=achievement_source_time(manual_path);
@@ -220,16 +260,20 @@ bool refresh_achievement_journal(HWND window=nullptr) {
             const auto outcome=So5AchievementManual::Read(manual_path,achievement_english,read,&identity);
             achievement_manual=read;
             achievement_identity=identity;achievement_identity_ready=outcome==So5AchievementManual::Result::Loaded;
-            achievement_binding_ready=achievement_identity_ready && So5TrophyGrant::CheckBinding(directory/L"catalogue.binding",achievement_binding_text());
             if(outcome==So5AchievementManual::Result::Invalid)
                 app.trophy_notice=loc(L"Catalogue manuel invalide : progression réelle conservée.",L"Invalid manual catalogue: genuine progress retained.");
             achievement_manual_stamp=stamp;
         }
-        achievement_import_grant();
-        const auto grant_status=trophy_file_read(achievement_granted_file(directory).c_str(),granted);
-        if(achievement_identity_ready && status<TROPHY_FILE_BUSY && grant_status<TROPHY_FILE_BUSY)
-            trophy_local_state(genuine,granted,current);
-        else std::memcpy(current,genuine,sizeof(current));
+        if(!app.game_running&&status<TROPHY_FILE_BUSY) {
+            achievement_repair_journal(directory);
+            status=achievement_read_journal(achievement_journal_file(directory),journal);
+        }
+        if(status<TROPHY_FILE_BUSY) {
+            const bool qualified=trophy_journal_qualified(&journal,current,1)!=0;
+            achievement_all_natural=trophy_journal_all_natural(&journal)!=0;
+            for(int id=0;id<=40;++id)achievement_legacy_unverified[id]=journal.legacy[id][0]&&
+                !journal.natural[id][0]&&!journal.authorized[id][0]&&(id!=0||!qualified);
+        }
         for(int id=1;id<=40;++id)if(!current[id][0] && achievement_manual[id].mode==So5AchievementManual::Mode::Unlocked)
             std::memcpy(current[id],achievement_manual[id].timestamp.data(),21);
         // Historic display-only lock overrides never suppress a newly earned journal entry.
@@ -243,15 +287,18 @@ bool refresh_achievement_journal(HWND window=nullptr) {
             }
             So5AchievementPortable::OverlayImported(achievement_english,achievement_portable,achievement_manual,current,&achievement_provenance);
         }
-    } else std::memcpy(current,genuine,sizeof(current));
-    const bool provenance_changed=previous_provenance!=achievement_provenance;
+    } else if(status<TROPHY_FILE_BUSY) {
+        trophy_journal_qualified(&journal,current,1);
+        achievement_all_natural=trophy_journal_all_natural(&journal)!=0;
+    }
+    const bool provenance_changed=previous_provenance!=achievement_provenance||
+        previous_legacy!=achievement_legacy_unverified||previous_natural!=achievement_all_natural;
     const bool changed=provenance_changed || status!=app.trophy_read_status || std::memcmp(current,app.trophy_unlocks,sizeof(current))!=0;
     if(provenance_changed && window)InvalidateRect(window,nullptr,FALSE);
     else if (changed && window) invalidate_achievement_rows(window,current,status);
     if (changed) ++achievement_journal_revision;
     app.trophy_read_status=status;
     std::memcpy(app.trophy_unlocks,current,sizeof(current));
-    achievement_show_grant_popup();
     return changed;
 }
 
@@ -284,8 +331,8 @@ void refresh_achievements() {
     }
     app.trophy_directory=directory;
     achievement_portable={};achievement_portable_stamp=fs::file_time_type::min();
-    achievement_manual={};achievement_english={};achievement_identity={};achievement_identity_ready=false;achievement_binding_ready=false;
-    achievement_manual_stamp=fs::file_time_type::min();
+    achievement_manual={};achievement_english={};achievement_identity={};achievement_identity_ready=false;
+    achievement_manual_stamp=fs::file_time_type::min();achievement_last_repair.reset();achievement_journal_cached_path.clear();achievement_catalog_mirror_stamp=fs::file_time_type::min();achievement_journal_mirror_stamp=fs::file_time_type::min();
     if(catalog.has_value() && !directory.empty()) {
         const auto english=So5Achievements::ReadCatalog(So5Achievements::SelectSharedCatalog(directory,L"English"));
         if(english) {
@@ -297,12 +344,7 @@ void refresh_achievements() {
                 const auto manual=So5AchievementManual::Path(directory);
                 const auto result=So5AchievementManual::EnsureV2(manual,achievement_english,PS4RT_DISPLAY_VERSION_STRING,achievement_manual,&achievement_identity);
                 achievement_identity_ready=result==So5AchievementManual::Result::Saved || result==So5AchievementManual::Result::Unchanged;
-                if(achievement_identity_ready && sizeof(kSo5GrantOwnerPublicKey)==So5TrophyGrant::PublicKeySize) {
-                    const auto binding=directory/L"catalogue.binding";
-                    achievement_binding_ready=So5TrophyGrant::CheckBinding(binding,achievement_binding_text());
-                    if(!achievement_binding_ready && So5AchievementManual::RenewIdentity(manual,achievement_english,PS4RT_DISPLAY_VERSION_STRING,achievement_manual,achievement_identity)==So5AchievementManual::Result::Saved)
-                        achievement_binding_ready=So5TrophyGrant::StoreBinding(binding,achievement_binding_text());
-                }
+                if(achievement_identity_ready&&!app.game_running)achievement_repair_journal(directory);
                 achievement_manual_stamp=achievement_source_time(manual);
             }
         }
@@ -371,7 +413,7 @@ void change_achievement_selection(So5AchievementManual::Mode mode) {
             app.trophy_notice=loc(L"Refus : Platine protégé. Réserve obligatoire : 2 bronze + 1 argent.",L"Denied: Platinum protected. Keep 2 bronze + 1 silver outside manual unlocks.");return;
         }
     }
-    // Remove stale pending/real/granted records only after explicit lock. No save-game editing.
+    // Remove selected local provenance only after explicit lock. No save-game editing.
     const auto result=So5AchievementManual::Apply(path,achievement_english,changes,achievement_manual,PS4RT_DISPLAY_VERSION_STRING,&achievement_identity);
     using Result=So5AchievementManual::Result;
     if(result==Result::Saved || result==Result::Unchanged) {
@@ -379,12 +421,11 @@ void change_achievement_selection(So5AchievementManual::Mode mode) {
         achievement_selected.fill(false);
         bool reset=true;
         if(mode==So5AchievementManual::Mode::Locked) {
-            const auto g=trophy_file_remove(achievement_granted_file(directory).c_str(),removal);
-            const auto j=trophy_file_remove((directory/So5Achievements::JournalName).c_str(),removal);
+            const auto j=trophy_journal_update(achievement_journal_file(directory).c_str(),nullptr,nullptr,nullptr,removal,0);
             const auto q=trophy_file_remove(achievement_pending_file(directory).c_str(),removal);
             const auto pr=So5AchievementPortable::Remove(directory,app.detected_title_id,achievement_english,achievement_manual,removal,achievement_portable,true);
             using PR=So5AchievementPortable::Result;
-            reset=g<TROPHY_FILE_BUSY && j<TROPHY_FILE_BUSY && q<TROPHY_FILE_BUSY && (pr==PR::Saved||pr==PR::Unchanged);
+            reset=j<TROPHY_FILE_BUSY && q<TROPHY_FILE_BUSY && (pr==PR::Saved||pr==PR::Unchanged);
             achievement_portable_stamp=achievement_source_time(So5AchievementPortable::ImportedPath(directory));
         }
         app.trophy_notice=reset?loc(L"Modification locale enregistrée.",L"Local change saved."):
@@ -408,7 +449,7 @@ AchievementLaunchState achievement_launch_state() {
         state.manual_ids=So5AchievementPortable::CombinedManualIds(achievement_english,synced?achievement_portable:So5AchievementPortable::Imported{},achievement_manual);
     }
     const auto shared=trophy_shared_directory();
-    state.granted_file=achievement_granted_file(directory).wstring();state.pending_file=achievement_pending_file(directory).wstring();
+    if(achievement_repair_journal(directory))state.pending_file=achievement_pending_file(directory).wstring();
     if(app.trophy_style_selected) {
         state.grade_dir=So5GradeAssets::InstalledFolder(shared,app.trophy_style,false).wstring();
         state.sound_dir=So5GradeAssets::InstalledFolder(shared,app.trophy_style,true).wstring();
@@ -677,13 +718,12 @@ void export_achievement_progress() {
     if(app.busy || app.game_running || achievement_edit_mode || !achievement_identity_ready)return;
     const auto directory=achievement_directory();if(directory.empty())return;
     const auto path=pick_achievement_export_path();if(path.empty() || directory!=achievement_directory())return;
-    char genuine[128][21]{},granted[128][21]{};
+    TrophyJournal journal{};
     using PR=So5AchievementPortable::Result;
-    if(trophy_file_read((directory/So5Achievements::JournalName).c_str(),genuine)>=TROPHY_FILE_BUSY ||
-       trophy_file_read(achievement_granted_file(directory).c_str(),granted)>=TROPHY_FILE_BUSY)return;
+    if(trophy_journal_read(achievement_journal_file(directory).c_str(),&journal,nullptr)>=TROPHY_FILE_BUSY)return;
     So5AchievementPortable::Imported imported{};
     const auto read=So5AchievementPortable::ReadImported(directory,app.detected_title_id,achievement_english,imported);
-    const auto result=(read==PR::Loaded||read==PR::Missing)?So5AchievementPortable::Export(path,app.detected_title_id,achievement_english,genuine,granted,achievement_manual,imported):read;
+    const auto result=(read==PR::Loaded||read==PR::Missing)?So5AchievementPortable::Export(path,app.detected_title_id,achievement_english,journal.natural,journal.authorized,achievement_manual,imported,journal.legacy):read;
     app.trophy_notice=result==PR::Saved?loc(L"Sauvegarde des succès exportée.",L"Achievement backup exported."):
         result==PR::Exists?loc(L"Fichier déjà présent. Choisis un nouveau nom.",L"File already exists. Choose a new name."):
         loc(L"Export impossible. Progression locale intacte.",L"Export failed. Local progress intact.");
@@ -894,12 +934,17 @@ void draw_achievement_switch(Graphics& g,int id,REAL x,REAL top,bool earned,bool
         }
     }
 }
+#include "achievement_completion_badge.h"
 void draw_achievements(Graphics& g,REAL x,REAL y,REAL width) {
     set_achievement_icon_size(app.ui_scale);
     const auto* heading=ps4rt_localize(app.launcher_language,L"Achievements");
     const Color cyan(255,82,207,244), white(255,239,247,252), muted(255,155,183,199);
-    page_title(g,loc(L"PROGRESSION LOCALE",L"LOCAL PROGRESS"),heading,x,y,width);
     const bool have_edition=!achievement_directory().empty();
+    const bool show_completion=have_edition&&achievement_all_natural;
+    const REAL badge_width=std::min<REAL>(So5CompletionBadge::Width,width*.35f);
+    page_title(g,loc(L"PROGRESSION LOCALE",L"LOCAL PROGRESS"),heading,x,y,width-(show_completion?badge_width+14:0));
+    if(show_completion)So5CompletionBadge::Draw(g,RectF(x+width-badge_width,y,badge_width,
+        So5CompletionBadge::Height*badge_width/So5CompletionBadge::Width));
     if(!have_edition) {
         text(g,loc(L"Sélectionne ton jeu PS4 pour afficher les succès.",L"Select your PS4 game to view achievements."),
              x,y+84,width,36,16,muted);
@@ -995,7 +1040,9 @@ void draw_achievements(Graphics& g,REAL x,REAL y,REAL width) {
             const std::wstring time=from_utf8(app.trophy_unlocks[id]+11,5)+L" UTC";
             achievement_fit_text(g,date,status_x,top+34,status_width,21,11,muted);
             achievement_fit_text(g,time,status_x,top+55,status_width,21,11,muted);
-            if(achievement_provenance[id]!=So5AchievementPortable::Provenance::None)
+            if(achievement_legacy_unverified[id])
+                achievement_fit_text(g,ps4rt_localize(app.launcher_language,L"Legacy (unverified)"),status_x,top+77,status_width,18,11,muted);
+            else if(achievement_provenance[id]!=So5AchievementPortable::Provenance::None)
                 achievement_fit_text(g,loc(L"Sauvegarde importée",L"Imported backup"),status_x,top+77,status_width,18,11,muted);
             else if(achievement_manual[id].mode==So5AchievementManual::Mode::Unlocked)
                 achievement_fit_text(g,loc(L"Manuel",L"Manual"),status_x,top+77,status_width,18,11,muted);

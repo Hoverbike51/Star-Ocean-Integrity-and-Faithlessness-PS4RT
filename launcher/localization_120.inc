@@ -1,5 +1,7 @@
 // English, French, Spanish, Portuguese, Brazilian Portuguese, Italian, German,
 // Russian, Simplified Chinese, Traditional Chinese, Korean, Japanese.
+M("Trophy volume","Volume des trophées","Volumen de trofeos","Volume dos troféus","Volume dos troféus","Volume trofei","Trophäenlautstärke","Громкость трофеев","奖杯音量","獎盃音量","트로피 음량","トロフィー音量"),
+M("Test sound","Tester le son","Probar sonido","Testar som","Testar som","Prova suono","Ton testen","Проверить звук","测试声音","測試聲音","소리 테스트","サウンドテスト"),
 M("Achievements","Succès","Logros","Conquistas","Conquistas","Obiettivi","Erfolge","Достижения","成就","成就","도전 과제","実績"),
 M("Achievement unlocked","Succès débloqué","Logro desbloqueado","Conquista desbloqueada","Conquista desbloqueada","Obiettivo sbloccato","Erfolg freigeschaltet","Достижение получено","成就已解锁","成就已解鎖","도전 과제 달성","実績を解除"),
 M("Hidden achievement","Succès caché","Logro oculto","Conquista oculta","Conquista oculta","Obiettivo nascosto","Verborgener Erfolg","Скрытое достижение","隐藏成就","隱藏成就","숨겨진 도전 과제","隠し実績"),

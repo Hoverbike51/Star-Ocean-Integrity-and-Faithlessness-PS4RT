@@ -17,18 +17,18 @@ inline constexpr wchar_t ImportName[]=L"portable-imports.json";
 inline constexpr wchar_t EffectiveName[]=L"portable-effective.json";
 inline constexpr size_t MaxBytes=256*1024;
 struct Imported {
-    Dates game{},grants{};
+    Dates game{},grants{},legacy{};
     Overrides manual{};
     bool operator==(const Imported&) const=default;
 };
 struct Pack {
-    Dates game{},grants{};
+    Dates game{},grants{},legacy{};
     Overrides manual{};
     Imported imported{};
 };
 enum class Result { Missing, Loaded, Unchanged, Saved, SavedNeedsSync, Invalid,
                     Conflict, Guarded, Busy, Exists, IoError };
-enum class Provenance { None, ImportedGame, ImportedGrant, ImportedManual };
+enum class Provenance { None, ImportedGame, ImportedGrant, ImportedManual, ImportedLegacy };
 inline fs::path ImportedPath(const fs::path& directory) {
     return directory.empty()?fs::path{}:directory/ImportName;
 }
@@ -65,7 +65,7 @@ inline bool ValidDates(const Catalog& c,const Dates& rows) {
     return true;
 }
 inline bool ValidImported(const Catalog& c,const Imported& rows) {
-    return ValidDates(c,rows.game)&&ValidDates(c,rows.grants)&&
+    return ValidDates(c,rows.game)&&ValidDates(c,rows.grants)&&ValidDates(c,rows.legacy)&&
         Manual::Validate(c,rows.manual)==Manual::Result::Loaded;
 }
 inline bool EffectiveManual(const Catalog& c,const Imported& imported,const Overrides& local,Overrides& out) {
@@ -76,7 +76,7 @@ inline bool EffectiveManual(const Catalog& c,const Imported& imported,const Over
     out=effective;return true;
 }
 inline bool ValidPack(const Catalog& c,const Pack& p) {
-    return ValidDates(c,p.game)&&ValidDates(c,p.grants)&&ValidImported(c,p.imported)&&
+    return ValidDates(c,p.game)&&ValidDates(c,p.grants)&&ValidDates(c,p.legacy)&&ValidImported(c,p.imported)&&
         Manual::Validate(c,p.manual)==Manual::Result::Loaded;
 }
 
@@ -157,6 +157,12 @@ inline bool Parse(std::string_view text,std::wstring_view gameId,const Catalog& 
         }else if(field=="importedManual"&&!(seen&256)) {
             if(!ReadManual(j,c,parsed.imported.manual))return false;
             seen|=256;
+        }else if(!localStore&&field=="legacyLocal"&&!(seen&512)) {
+            if(!ReadDates(j,c,parsed.legacy))return false;
+            seen|=512;
+        }else if(field=="importedLegacy"&&!(seen&1024)) {
+            if(!ReadDates(j,c,parsed.imported.legacy))return false;
+            seen|=1024;
         }else return false;
         trophy_json_space(&j);
         if(j.at==j.end)return false;
@@ -164,7 +170,7 @@ inline bool Parse(std::string_view text,std::wstring_view gameId,const Catalog& 
         if(!trophy_json_take(&j,','))return false;
     }
     trophy_json_space(&j);
-    if(j.at!=j.end||seen!=(localStore?455u:511u)||!ValidPack(c,parsed))return false;
+    if(j.at!=j.end||(seen&511u)!=(localStore?455u:511u)||!ValidPack(c,parsed))return false;
     out=std::move(parsed);return true;
 }
 inline void AppendId(std::string& text,size_t id) {
@@ -193,7 +199,7 @@ inline void AppendManual(std::string& text,const Overrides& rows) {
 }
 inline std::string Serialize(std::wstring_view gameId,const Catalog& c,bool localStore,const Pack& p) {
     if(!ValidGameId(gameId)||!ValidGameCatalog(c)||!ValidPack(c,p))return {};
-    if(localStore&&(p.game!=Dates{}||p.grants!=Dates{}||p.manual!=Overrides{}))return {};
+    if(localStore&&(p.game!=Dates{}||p.grants!=Dates{}||p.legacy!=Dates{}||p.manual!=Overrides{}))return {};
     std::string text="{\n  \"format\": ";
     Manual::AppendJsonString(text,localStore?"so5-achievements-imported":"so5-achievements-portable");
     text+=",\n  \"version\": 1,\n  \"gameId\": ";
@@ -202,10 +208,12 @@ inline std::string Serialize(std::wstring_view gameId,const Catalog& c,bool loca
         text+=",\n  \"earnedLocal\": ";AppendDates(text,p.game);
         text+=",\n  \"grantedLocal\": ";AppendDates(text,p.grants);
         text+=",\n  \"manual\": ";AppendManual(text,p.manual);
+        if(p.legacy!=Dates{}){text+=",\n  \"legacyLocal\": ";AppendDates(text,p.legacy);}
     }
     text+=",\n  \"importedGame\": ";AppendDates(text,p.imported.game);
     text+=",\n  \"importedGrant\": ";AppendDates(text,p.imported.grants);
     text+=",\n  \"importedManual\": ";AppendManual(text,p.imported.manual);
+    if(p.imported.legacy!=Dates{}){text+=",\n  \"importedLegacy\": ";AppendDates(text,p.imported.legacy);}
     text+="\n}\n";
     return text.size()<=MaxBytes?text:std::string{};
 }
@@ -245,7 +253,7 @@ inline bool EqualInsensitive(std::wstring_view a,std::wstring_view b) {
 inline bool ExportPathAllowed(const fs::path& path) {
     if(path.empty()||!EqualInsensitive(path.extension().wstring(),L".json"))return false;
     const auto filename=path.filename().wstring();
-    for(const wchar_t* reserved:{L"unlocked.json",L"catalogue.json",L"granted.json",L"pending-grants.json",ImportName,EffectiveName})
+    for(const wchar_t* reserved:{L"unlocked.json",L"catalogue.json",L"catalog.json",L"granted.json",L"pending-grants.json",L"pending-trophy.json",ImportName,EffectiveName})
         if(EqualInsensitive(filename,reserved))return false;
     return true;
 }
@@ -269,12 +277,22 @@ inline Result AtomicPublish(const fs::path& path,std::string_view text,bool repl
 }
 inline Result Export(const fs::path& path,std::wstring_view gameId,const Catalog& c,
                      const char (&genuine)[Limit][21],const char (&granted)[Limit][21],
-                     const Overrides& local,const Imported& imported) {
+                     const Overrides& local,const Imported& imported,const char (*legacy)[21]=nullptr) {
     if(!ExportPathAllowed(path))return Result::Invalid;
     Pack p{};
     for(size_t id=0;id<Limit;++id) {
         std::memcpy(p.game[id].data(),genuine[id],21);
         std::memcpy(p.grants[id].data(),granted[id],21);
+        if(legacy&&c[id])std::memcpy(p.legacy[id].data(),legacy[id],21);
+    }
+    // Platinum derived locally from all 40 qualified rows is exported as an
+    // explicit claim. Import still treats it as unverified, never a new award.
+    char effective[Limit][21]{};
+    if(trophy_local_state((char (*)[21])genuine,(char (*)[21])granted,effective)) {
+        bool allNatural=true;
+        for(int id=1;id<=40;++id)allNatural&=genuine[id][0]!=0;
+        auto& platinum=allNatural?p.game[0]:p.grants[0];
+        if(!platinum[0])std::memcpy(platinum.data(),effective[0],21);
     }
     p.manual=local;p.imported=imported;
     const auto text=Serialize(gameId,c,false,p);
@@ -302,7 +320,7 @@ inline bool MergeManual(Overrides& into,const Overrides& from,bool preferSource)
 inline Imported Incoming(const Pack& p) {
     // All source-local claims lose their trust on a new installation.
     auto rows=p.imported;
-    MergeDates(rows.game,p.game);MergeDates(rows.grants,p.grants);
+    MergeDates(rows.game,p.game);MergeDates(rows.grants,p.grants);MergeDates(rows.legacy,p.legacy);
     MergeManual(rows.manual,p.manual,true); // source's current manual choice takes precedence
     return rows;
 }
@@ -310,7 +328,7 @@ inline Result Merge(const Catalog& c,const Imported& before,const Imported& inco
                     const Overrides& local,Imported& after) {
     if(!ValidImported(c,before)||!ValidImported(c,incoming))return Result::Invalid;
     auto staged=before;
-    MergeDates(staged.game,incoming.game);MergeDates(staged.grants,incoming.grants);
+    MergeDates(staged.game,incoming.game);MergeDates(staged.grants,incoming.grants);MergeDates(staged.legacy,incoming.legacy);
     if(!MergeManual(staged.manual,incoming.manual,false))return Result::Conflict;
     Overrides effective{};
     if(!EffectiveManual(c,staged,local,effective))return Result::Guarded;
@@ -329,13 +347,16 @@ inline bool OverlayImported(const Catalog& c,const Imported& imported,const Over
     Overrides effective{};
     const bool manualOk=EffectiveManual(c,imported,local,effective);
     for(size_t id=0;id<=40;++id)if(!display[id][0]) {
-        const auto& game=imported.game[id];const auto& grant=imported.grants[id];
+        const auto& game=imported.game[id];const auto& grant=imported.grants[id];const auto& legacy=imported.legacy[id];
         const std::array<char,21>* stamp=nullptr;
         Provenance origin=Provenance::None;
         if(game[0]&&(!grant[0]||std::memcmp(game.data(),grant.data(),20)<=0)){
             stamp=&game;origin=Provenance::ImportedGame;
         }else if(grant[0]){stamp=&grant;origin=Provenance::ImportedGrant;}
-        else if(id!=0&&manualOk&&local[id].mode==Manual::Mode::Automatic&&
+        if(legacy[0]&&(!stamp||std::memcmp(legacy.data(),stamp->data(),20)<0)){
+            stamp=&legacy;origin=Provenance::ImportedLegacy;
+        }
+        if(!stamp&&id!=0&&manualOk&&local[id].mode==Manual::Mode::Automatic&&
                 imported.manual[id].mode==Manual::Mode::Unlocked) {
             stamp=&imported.manual[id].timestamp;origin=Provenance::ImportedManual;
         }
@@ -349,7 +370,7 @@ inline void AddId(std::wstring& text,size_t id) {
 }
 inline std::wstring PortableIds(const Imported& imported) {
     std::wstring text;
-    for(size_t id=1;id<=40;++id)if(imported.game[id][0]||imported.grants[id][0])AddId(text,id);
+    for(size_t id=1;id<=40;++id)if(imported.game[id][0]||imported.grants[id][0]||imported.legacy[id][0])AddId(text,id);
     return text;
 }
 inline std::wstring CombinedManualIds(const Catalog& c,const Imported& imported,const Overrides& local) {
@@ -484,7 +505,7 @@ inline Result ImportLegacyJournal(const fs::path& source,const fs::path& directo
     char rows[Limit][21]{};
     if(text.size()>16384||!trophy_file_parse(text.data(),text.size(),rows))return Result::Invalid;
     Imported incoming{};
-    for(size_t id=0;id<Limit;++id)std::memcpy(incoming.game[id].data(),rows[id],21);
+    for(size_t id=0;id<Limit;++id)std::memcpy(incoming.legacy[id].data(),rows[id],21);
     return ImportClaims(directory,gameId,c,local,incoming,out,includeClaimedPlatinum);
 }
 inline Result Remove(const fs::path& directory,std::wstring_view gameId,const Catalog& c,const Overrides& local,
@@ -502,7 +523,7 @@ inline Result Remove(const fs::path& directory,std::wstring_view gameId,const Ca
     if(read!=Result::Missing&&read!=Result::Loaded)return read;
     auto staged=before;
     for(size_t id=0;id<Limit;++id)if(mask[id]) {
-        staged.game[id]={};staged.grants[id]={};staged.manual[id]={};
+        staged.game[id]={};staged.grants[id]={};staged.legacy[id]={};staged.manual[id]={};
     }
     // Removal can always resolve a display conflict. Cache will omit any other
     // conflicting imported manual rows until local/manual quota is valid again.

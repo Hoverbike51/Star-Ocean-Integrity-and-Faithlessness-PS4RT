@@ -511,13 +511,12 @@ static int trophy_so5_enabled(void) {
     return GetEnvironmentVariableW(L"SO5_TROPHY_COUNT",count,8)==2 && !wcscmp(count,L"41");
 }
 static int trophy_so5_state(char effective[128][21], unsigned char manual[128], int *platinum) {
-    char genuine[128][21],granted[128][21];
+    TrophyJournal journal;
     memset(effective,0,128*21);memset(manual,0,128);*platinum=0;
     if(!trophy_so5_enabled())return 0;
-    enum TrophyFileResult real=trophy_file_read_env(L"SO5_ACHIEVEMENTS_FILE",genuine);
-    enum TrophyFileResult grant=trophy_file_read_env(L"SO5_TROPHY_GRANTED_FILE",granted);
-    if(real>=TROPHY_FILE_BUSY || grant>=TROPHY_FILE_BUSY)return 0;
-    *platinum=trophy_local_state(genuine,granted,effective);
+    enum TrophyFileResult real=trophy_journal_read_env(L"SO5_ACHIEVEMENTS_FILE",&journal);
+    if(real>=TROPHY_FILE_BUSY)return 0;
+    *platinum=trophy_journal_qualified(&journal,effective,1); // legacy Platinum remains visible, not qualified
     // Portable backups are local display/progress claims, never evidence for Platinum derivation.
     char portable[128][21];
     if(trophy_file_read_env(L"SO5_TROPHY_PORTABLE_FILE",portable)<TROPHY_FILE_BUSY) {
@@ -536,12 +535,12 @@ static ABI int32_t trophy_unlock(int32_t ctx,int32_t handle,int32_t id,int32_t *
     const int known=trophy_so5_state(before,manual,&had_platinum);
     if(so5 && (id<0 || id>40 || (id==0 && (!known || !had_platinum))))return 0;
     printf("Runtime: trophy %d unlocked\n",id);
-    const enum TrophyFileResult local=trophy_file_note_env(id,L"SO5_ACHIEVEMENTS_FILE");
+    const enum TrophyFileResult local=so5?trophy_journal_note_env(id,L"SO5_ACHIEVEMENTS_FILE"):
+        TROPHY_FILE_SKIPPED;
     if (local==TROPHY_FILE_SAVED && (!known || !before[id][0])) ps4rtgpu_trophy_unlocked(id);
     if(so5 && known && !had_platinum && id>0 && local==TROPHY_FILE_SAVED) {
         char after[128][21];int now_platinum=0;
-        if(trophy_so5_state(after,manual,&now_platinum) && now_platinum &&
-           trophy_file_note_env(0,L"SO5_ACHIEVEMENTS_FILE")==TROPHY_FILE_SAVED) {
+        if(trophy_so5_state(after,manual,&now_platinum) && now_platinum && !before[0][0]) {
             ps4rtgpu_trophy_unlocked(0);if(platinum)*platinum=0;
         }
     }

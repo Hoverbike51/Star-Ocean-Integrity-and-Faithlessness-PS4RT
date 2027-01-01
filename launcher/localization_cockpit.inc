@@ -6,6 +6,8 @@ M("Version","Version","Versión","Versão","Versão","Versione","Version","Ве�
 M("No verified display mode is available.","Aucun mode d’affichage vérifié n’est disponible.","No hay ningún modo de pantalla verificado disponible.","Não está disponível nenhum modo de ecrã verificado.","Nenhum modo de exibição verificado está disponível.","Nessuna modalità schermo verificata disponibile.","Kein überprüfter Anzeigemodus verfügbar.","Нет доступных проверенных режимов экрана.","没有可用的已验证显示模式。","沒有可用的已驗證顯示模式。","검증된 디스플레이 모드가 없습니다.","検証済みの表示モードがありません。"),
 M("Proportions preview","Aperçu des proportions","Vista previa de las proporciones","Pré-visualização das proporções","Prévia das proporções","Anteprima delle proporzioni","Seitenverhältnis-Vorschau","Предпросмотр пропорций","比例预览","比例預覽","화면 비율 미리보기","縦横比のプレビュー"),
 M("Image","Image","Imagen","Imagem","Imagem","Immagine","Bild","Изображение","图像","影像","이미지","画質"),
+M("Mods","Mods","Mods","Mods","Mods","Mod","Mods","Моды","模组","模組","모드","MOD"),
+M("Legacy (unverified)","Ancien (non vérifié)","Anterior (sin verificar)","Anterior (não verificado)","Anterior (não verificado)","Precedente (non verificato)","Altbestand (ungeprüft)","Старый (не проверен)","旧记录（未验证）","舊紀錄（未驗證）","이전 기록(미확인)","旧記録（未確認）"),
 M("Smoothness","Fluidité","Fluidez","Fluidez","Fluidez","Fluidità","Flüssigkeit","Плавность","流畅度","流暢度","부드러움","滑らかさ"),
 M("Controller","Manette","Mando","Comando","Controle","Controller","Controller","Контроллер","控制器","控制器","컨트롤러","コントローラー"),
 M("Performance","Performances","Rendimiento","Desempenho","Desempenho","Prestazioni","Leistung","Производительность","性能","效能","성능","パフォーマンス"),

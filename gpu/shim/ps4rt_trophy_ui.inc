@@ -47,7 +47,8 @@ const So5Achievements::Catalog& TrophyCatalog() {
 
 struct TrophyProgress {
     std::array<std::array<char,21>,TrophyUi::Count> stamps{};
-    std::array<bool,TrophyUi::Count> manual{}, imported{};
+    std::array<bool,TrophyUi::Count> manual{}, imported{},legacy{};
+    bool qualified=false;
     bool Unlocked(int id) const {return stamps[id][0] || manual[id];}
     unsigned Total() const {unsigned n=0;for(int id=0;id<TrophyUi::Count;++id)n+=Unlocked(id);return n;}
 };
@@ -64,18 +65,17 @@ TrophyProgress& TrophyState(bool refresh=false) {
             initial=false;
         }
         static const auto journal=TrophyEnv(So5Achievements::JournalEnvironment);
-        static const auto grants=TrophyEnv(L"SO5_TROPHY_GRANTED_FILE");
-        char recorded[So5Achievements::Limit][21]{},granted[So5Achievements::Limit][21]{};
-        const auto a=trophy_file_read(journal.c_str(),recorded);
-        const auto b=trophy_file_read(grants.c_str(),granted);
+        TrophyJournal saved{};
+        const auto a=trophy_journal_read(journal.c_str(),&saved,nullptr);
         // Missing files represent a fresh profile. Keep the last known state
         // on a transient read/validation error rather than showing false locks.
-        if(a<=TROPHY_FILE_UNCHANGED && b<=TROPHY_FILE_UNCHANGED) {
+        if(a<=TROPHY_FILE_UNCHANGED) {
             char effective[So5Achievements::Limit][21]{};
-            trophy_local_state(recorded,granted,effective);
+            state.qualified=trophy_journal_qualified(&saved,effective,1)!=0;
             char portable[So5Achievements::Limit][21]{};
             const auto imported_status=trophy_file_read_env(L"SO5_TROPHY_PORTABLE_FILE",portable);
             for(int id=0;id<TrophyUi::Count;++id) {
+                state.legacy[id]=saved.legacy[id][0]&&!saved.natural[id][0]&&!saved.authorized[id][0]&&(id!=0||!state.qualified);
                 state.imported[id]=!effective[id][0] && imported_status<TROPHY_FILE_BUSY && portable[id][0];
                 std::memcpy(state.stamps[id].data(),state.imported[id]?portable[id]:effective[id],21);
             }
@@ -84,6 +84,8 @@ TrophyProgress& TrophyState(bool refresh=false) {
     }
     return state;
 }
+
+bool TrophyAllQualified(){return TrophyState().qualified;}
 
 const std::wstring& TrophyPendingPath() {
     static const std::wstring path=TrophyEnv(L"SO5_TROPHY_PENDING_FILE");return path;
@@ -220,11 +222,38 @@ void TrophyIllustration(int id,const So5Achievements::Entry& entry,bool unlocked
     ImGui::Dummy({size,size});
 }
 
+void PlayActiveTrophySound(bool platinum) {
+    const auto theme=TrophyStyle();
+    menu_sounds.PlayTrophy(theme==TrophyUi::Style::Legacy?0:theme==TrophyUi::Style::Modern?2:-1,
+                           platinum,Ps4RtSettings::Get().trophy_volume_percent.load());
+}
+void TrophyVolumeControl() {
+    auto& settings=Ps4RtSettings::Get();
+    int volume=settings.trophy_volume_percent.load();
+    ImGui::TextUnformatted(Tr(L"Trophy volume",L"Volume des troph\u00e9es"));
+    const char* test=Tr(L"Test sound",L"Tester le son");
+    const auto& style=ImGui::GetStyle();
+    const float button=ImGui::CalcTextSize(test).x+style.FramePadding.x*2.f;
+    const float width=ImGui::GetContentRegionAvail().x;
+    const bool same_line=width>=button+style.ItemSpacing.x+180.f*base_scale;
+    ImGui::SetNextItemWidth(std::max(1.f,std::min(300.f*base_scale,
+                          same_line?width-button-style.ItemSpacing.x:width)));
+    if(ImGui::SliderInt("##trophy-volume",&volume,0,200,"%d%%",ImGuiSliderFlags_AlwaysClamp)) {
+        settings.trophy_volume_percent=volume;
+        dirty=true;
+    }
+    if(same_line)ImGui::SameLine();
+    if(ImGui::Button(test))PlayActiveTrophySound(false);
+    ImGui::Separator();
+}
+#include "ps4rt_completion_text.inc"
 void AchievementsTab() {
+    TrophyVolumeControl();
     const auto& catalog=TrophyCatalog();const auto& progress=TrophyState();
     ImGui::TextColored({.3f,.85f,1,1},"%s",Tr(L"LOCAL PROGRESS",L"PROGRESSION LOCALE"));
     ImGui::Text("%u / %d",progress.Total(),TrophyUi::Count);
     ImGui::ProgressBar(float(progress.Total())/TrophyUi::Count,{-FLT_MIN,0},"");
+    if(TrophyAllQualified())TrophyCompletionText();
     static int ordering=0;
     const char* labels[]={Tr(L"PSN order",L"Ordre PSN"),Tr(L"Grade order",L"Par grade")};
     ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x,240.f*base_scale));
@@ -264,6 +293,7 @@ void AchievementsTab() {
         else ImGui::TextDisabled("%s",Tr(L"Locked",L"Verrouill\u00e9"));
         if(unlocked&&progress.stamps[id][0])ImGui::TextDisabled("%s",progress.stamps[id].data());
         if(progress.imported[id])ImGui::TextDisabled("%s",Tr(L"Imported backup",L"Sauvegarde importée"));
+        else if(progress.legacy[id])ImGui::TextDisabled("%s",Tr(L"Legacy (unverified)",L"Ancien (non vérifié)"));
         ImGui::PopTextWrapPos();ImGui::EndGroup();ImGui::PopID();
     }
     ImGui::Dummy({1,16*base_scale});

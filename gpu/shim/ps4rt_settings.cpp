@@ -57,6 +57,15 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.overlay_layout = std::clamp(i, 0, 2);
         return;
     }
+    if (key == "trophy_volume_percent" || key == "trophy_volume_theme") {
+        char* end=nullptr;
+        const long parsed=std::strtol(value.c_str(),&end,10);
+        if(end && end!=value.c_str() && !*end) {
+            if(key=="trophy_volume_percent" && parsed>=0 && parsed<=200) v.trophy_volume_percent=int(parsed);
+            if(key=="trophy_volume_theme" && parsed>=0 && parsed<=2) v.trophy_volume_theme=int(parsed);
+        }
+        return;
+    }
     if (key == "menu_tab") {
         v.menu_tab = i >= 0 && i <= 8 ? i : 0;
         return;
@@ -161,6 +170,8 @@ void Load() {
     std::scoped_lock file_lock(settings_file_mutex);
     auto& v = Get();
     v.native_scene = true;
+    v.trophy_volume_theme=-1;
+    v.trophy_volume_percent=-1;
     v.temporal_problem = nullptr;
     v.scene_preset = -1;
     v.native_render_height = 1080;
@@ -191,6 +202,13 @@ void Load() {
         std::fclose(file);
         std::printf("Settings: %s\n", Path());
     }
+    // The launcher selects exactly one trophy theme. Reset when the selected
+    // theme changes or the saved value is absent/invalid, not on normal restart.
+    const std::string_view theme=std::getenv("SO5_TROPHY_STYLE") ? std::getenv("SO5_TROPHY_STYLE") : "";
+    const int selected_theme=theme=="legacy"?1:(theme=="modern"||theme=="2023")?2:0;
+    if(v.trophy_volume_theme!=selected_theme || v.trophy_volume_percent<0)
+        v.trophy_volume_percent=selected_theme==1?80:selected_theme==2?100:65;
+    v.trophy_volume_theme=selected_theme;
     // Environment overrides (scripts, A/B tests).
     if (const char* env = std::getenv("PS4RT_UPSCALER")) {
         v.upscaler = UpscalerOff;
@@ -356,6 +374,8 @@ void Save() {
     }
     std::fprintf(file,"scene_preset=%d\n",v.scene_preset.load());
     std::fprintf(file,"native_render_height=%d\n",v.native_render_height.load());
+    std::fprintf(file,"trophy_volume_percent=%d\ntrophy_volume_theme=%d\n",
+                 v.trophy_volume_percent.load(),v.trophy_volume_theme.load());
     std::fprintf(file,
                  "# ps4rt settings (in-game menu: Insert / R3+L2)\n"
                  "upscaler=%s\npreset=%d\nsharpen=%d\nsharpness=%.2f\njitter=%d\n"

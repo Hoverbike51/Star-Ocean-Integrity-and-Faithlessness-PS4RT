@@ -22,6 +22,14 @@ int main() {
                             "PS4RT_OBJECT_MOTION", "PS4RT_JITTER",
                             "PS4RT_ASYNC_SHADERS"}) unsetenv(key);
     auto& s = Get();
+    unsetenv("SO5_TROPHY_STYLE"); Load(); assert(s.trophy_volume_percent==65);
+    setenv("SO5_TROPHY_STYLE","legacy",1); Load(); assert(s.trophy_volume_percent==80);
+    s.trophy_volume_percent=137; Save(); Load(); assert(s.trophy_volume_percent==137);
+    setenv("SO5_TROPHY_STYLE","modern",1); Load(); assert(s.trophy_volume_percent==100);
+    s.trophy_volume_percent=0; Save(); Load(); assert(s.trophy_volume_percent==0);
+    setenv("SO5_TROPHY_STYLE","2023",1); Load(); assert(s.trophy_volume_percent==0);
+    setenv("SO5_TROPHY_STYLE","legacy",1); Load(); assert(s.trophy_volume_percent==80);
+    unsetenv("SO5_TROPHY_STYLE"); Load(); assert(s.trophy_volume_percent==65);
     Load();
     assert(s.native_scene && s.CompactGraphicsMenu());
     assert(s.native_render_height==1080);

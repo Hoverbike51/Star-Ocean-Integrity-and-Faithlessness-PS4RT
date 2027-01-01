@@ -1816,7 +1816,7 @@ void extract_pkg(const fs::path& pkg) {
     }).detach();
 }
 
-struct AchievementLaunchState { std::wstring manual_ids, grade_style, grade_dir, granted_file, pending_file, sound_dir, portable_file, count; };
+struct AchievementLaunchState { std::wstring manual_ids, grade_style, grade_dir, pending_file, sound_dir, portable_file, count; };
 AchievementLaunchState achievement_launch_state();
 void run_game(bool prepare_only) {
     if(app.hud_library&&app.hud_library->Snapshot().busy)return;
@@ -1976,7 +1976,7 @@ void run_game(bool prepare_only) {
         set_env(L"SO5_TROPHY_STYLE",trophy_launch.grade_style);
         set_env(L"SO5_TROPHY_GRADE_DIR",trophy_launch.grade_dir);
         set_env(L"SO5_TROPHY_SOUND_DIR",trophy_launch.sound_dir);
-        set_env(L"SO5_TROPHY_GRANTED_FILE",trophy_launch.granted_file);
+        set_env(L"SO5_TROPHY_GRANTED_FILE",L""); // legacy sidecar no longer feeds gameplay
         set_env(L"SO5_TROPHY_PENDING_FILE",trophy_launch.pending_file);
         set_env(L"SO5_TROPHY_IMPORTED_IDS",L"");
         set_env(L"SO5_TROPHY_PORTABLE_FILE",trophy_launch.portable_file);
@@ -5013,10 +5013,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         activate(kAchievementSwitchHitBase+7);if(!app.trophy_unlocks[7][0])return 16;
         activate(kAchievementSwitchHitBase+7);if(app.trophy_unlocks[7][0])return 17;
         char earned[128][21]{};std::memcpy(earned[7],"2026-12-31T14:00:00Z",21);
-        if(trophy_file_merge((directory/So5Achievements::JournalName).c_str(),earned)!=TROPHY_FILE_SAVED)return 18;
+        if(trophy_journal_update((directory/So5Achievements::JournalName).c_str(),earned,nullptr,nullptr,nullptr,1)!=TROPHY_FILE_SAVED)return 18;
         refresh_achievement_journal();if(!app.trophy_unlocks[7][0])return 19;
         activate(kAchievementSwitchHitBase+7);if(app.trophy_unlocks[7][0])return 20;
-        if(trophy_file_merge((directory/So5Achievements::JournalName).c_str(),earned)!=TROPHY_FILE_SAVED)return 21;
+        if(trophy_journal_update((directory/So5Achievements::JournalName).c_str(),earned,nullptr,nullptr,nullptr,1)!=TROPHY_FILE_SAVED)return 21;
         refresh_achievement_journal();if(!app.trophy_unlocks[7][0])return 22;
         set_achievement_sort(true);if(!achievement_sort_by_grade || achievement_order().front()!=0)return 23;
         set_achievement_sort(false);
@@ -5032,28 +5032,14 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show) {
         if(!app.trophy_unlocks[8][0] || achievement_provenance[8]!=So5AchievementPortable::Provenance::ImportedGame || app.trophy_unlocks[0][0])return 27;
         const auto state=achievement_launch_state();
         if(state.portable_file.empty() || trophy_file_read(state.portable_file.c_str(),empty)!=TROPHY_FILE_UNCHANGED || !empty[8][0] || empty[0][0])return 28;
-        if(trophy_file_read((directory/So5Achievements::JournalName).c_str(),empty)!=TROPHY_FILE_UNCHANGED || !empty[7][0] || empty[8][0])return 29;
+        TrophyJournal persisted{};
+        if(trophy_journal_read((directory/So5Achievements::JournalName).c_str(),&persisted,nullptr)!=TROPHY_FILE_UNCHANGED ||
+           !persisted.natural[7][0] || persisted.natural[8][0])return 29;
         begin_achievement_edit();activate(kAchievementSwitchHitBase+8);end_achievement_edit();
         if(app.trophy_unlocks[8][0] || !app.trophy_unlocks[7][0])return 30;
         std::ofstream(fixture/L"result.json")<<"{\"shared_title_locale_cases\":48,\"progress_41\":true,\"game_panel_order\":true,\"manual_bulk_guard\":true,\"platinum_protected\":true,\"manual_does_not_create_genuine_journal\":true,\"hidden_unlock_lock_auto\":true,\"relock_reearn_journal\":true,\"switch_sort\":true,\"portable_import_relock\":true,\"portable_not_genuine\":true,\"no_automatic_trp\":true,\"pack_modal_separate\":true}\n";
         clear_achievement_icons();drawing_cache.Clear();app.background.reset();app.launcher_icon.reset();app.game_logo.reset();
         GdiplusShutdown(app.gdiplus_token);return 0;
-    }
-    if(arguments && argument_count==3 && std::wstring(arguments[1])==L"--achievement-grant-workflow-self-test") {
-        const fs::path fixture=fs::absolute(arguments[2]);LocalFree(arguments);
-        if(!fs::is_regular_file(fixture/L"result.json"))return 2;
-        app.root=fixture;app.game_verified=true;app.detected_title_id=L"CUSA03219";app.launcher_language=L"English";
-        refresh_achievements();
-        const auto d=achievement_directory();char granted[128][21]{},pending[128][21]{};
-        if(!achievement_identity_ready || trophy_file_read(achievement_granted_file(d).c_str(),granted)!=TROPHY_FILE_UNCHANGED ||
-           trophy_file_read(achievement_pending_file(d).c_str(),pending)!=TROPHY_FILE_UNCHANGED || !app.trophy_unlocks[0][0])return 3;
-        for(int i=1;i<=40;++i)if(!app.trophy_unlocks[i][0] || (i!=7 && (!granted[i][0] || !pending[i][0])))return 4;
-        if(!granted[0][0] || !pending[0][0] || granted[7][0] || pending[7][0])return 5;
-        const auto saved=achievement_grant_popup;achievement_checked_grant.clear();refresh_achievement_journal();
-        if(achievement_grant_popup!=saved)return 6;
-        char again[128][21]{};if(trophy_file_read(achievement_granted_file(d).c_str(),again)!=TROPHY_FILE_UNCHANGED || std::memcmp(granted,again,sizeof(granted)))return 7;
-        std::ofstream(fixture/L"grant-result.json")<<"{\"all_41_visible\":true,\"idempotent\":true,\"genuine_separate\":true,\"durable_pending\":true}\n";
-        return 0;
     }
     if(arguments && argument_count>=5 && argument_count<=7 && std::wstring(arguments[1])==L"--achievement-click-benchmark") {
         const fs::path report=arguments[2], assets=arguments[3], icons=arguments[4];

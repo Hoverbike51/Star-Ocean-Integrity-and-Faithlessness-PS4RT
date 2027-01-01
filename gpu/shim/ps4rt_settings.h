@@ -63,6 +63,8 @@ struct Values {
     std::atomic<unsigned> overlay_reconstruction{0};
     std::atomic<int> overlay_scale{100}, overlay_corner{1}, overlay_opacity{50}, overlay_layout{0};
     std::atomic<int> menu_tab{0};
+    // One active trophy volume; the saved theme is only a reset/migration marker.
+    std::atomic<int> trophy_volume_percent{65}, trophy_volume_theme{0};
     // Graphics (ps4rt_graphics.h). Live: applied on the next frame.
     std::atomic<int> display_mode{0};
     std::atomic<bool> window_stretch{false};
